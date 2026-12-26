@@ -61,7 +61,8 @@ export default defineConfig(async ({mode,command})=>{
       {name:'humanoit-coffee',configureServer:coffeeServer,configurePreviewServer:coffeeServer}],
     // Prebundle the lazy wizard’s development JSX runtime so the first open
     // cannot trigger a second Vite optimization and reload the active editor.
-    optimizeDeps:{include:['react','react-dom','react-dom/client','react/jsx-runtime','react/jsx-dev-runtime','lucide-react','clsx','tailwind-merge','three','three/addons/loaders/GLTFLoader.js','three/addons/loaders/OBJLoader.js','three/addons/loaders/DRACOLoader.js','three/addons/libs/meshopt_decoder.module.js','three/addons/controls/OrbitControls.js','three/addons/exporters/GLTFExporter.js','three/addons/exporters/OBJExporter.js','fflate','lucide','meshoptimizer/meshopt_simplifier.module.js','three-mesh-bvh']},
+    // Serve the optional part preview's ESM directly. Opening it must not invalidate an active editor.
+    optimizeDeps:{exclude:['animejs'],include:['react','react-dom','react-dom/client','react/jsx-runtime','react/jsx-dev-runtime','lucide-react','clsx','tailwind-merge','three','three/addons/loaders/GLTFLoader.js','three/addons/loaders/OBJLoader.js','three/addons/loaders/DRACOLoader.js','three/addons/libs/meshopt_decoder.module.js','three/addons/controls/OrbitControls.js','three/addons/exporters/GLTFExporter.js','three/addons/exporters/OBJExporter.js','fflate','lucide','meshoptimizer/meshopt_simplifier.module.js','three-mesh-bvh']},
     server:{hmr:false,host:'127.0.0.1',port:devPort,strictPort:true,
       watch:{ignored:['**/output/**','**/tmp/hair-research/**']},
       // Local model assets, portraits and research output are never editor resources.

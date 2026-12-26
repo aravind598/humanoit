@@ -19,7 +19,8 @@ import {createLayer,underLayer} from './layers.js'
 import {garmentPreview} from './tailored.js'
 import {Vector3} from 'three'
 import {createDraft} from './draft.js'
-import {addGarment,createWardrobe,editRegion,normalizeWardrobe,packWardrobe,selectedGarment,syncRegions} from './wardrobe.js'
+import {checkWardrobeSize} from './wardrobe-size.js'
+import {replaceProjectPart,addGarment,createWardrobe,editRegion,normalizeWardrobe,packWardrobe,selectedGarment,syncRegions} from './wardrobe.js'
 import {attr,button,div,download,h,icon,pressed,readFile,slug,span} from '../app/ui.js'
 import {bindGarmentGestures} from './gestures.js'
 import './workspace.css'
@@ -750,13 +751,14 @@ export function clothingWorkspace(ctx){
       download(blob,slug(item.name)+'.garment.json')
     }catch(e){ctx.error(e)}
   }
-  async function importGarment(append=false){
+  async function importGarment(append=false,replace=false){
     const project=ctx.s,target=selected()
-    const file=await readFile(append?'.zmod':'.json,.zmod')
+    const file=await readFile(replace?'.json':append?'.zmod':'.json,.zmod')
     if(!file)return
     try{
       if(file.size>maxFile)throw Error('Choose a garment file under 32 MB.')
       const block=/\.zmod$/i.test(file.name)
+      if(replace&&block)throw Error('Choose a .garment.json project mesh.')
       if(append&&!block)throw Error('Choose a .zmod block to add to this pattern.')
       let item,importer,applied,omitted=0
       if(block){
@@ -767,7 +769,14 @@ export function clothingWorkspace(ctx){
         if(wardrobe?.items.length!==1)throw Error('Choose one saved garment.')
         item=wardrobe.items[0]
       }
-      if(ctx.s!==project||!editing()||append&&selected()!==target)return
+      if(ctx.s!==project||!editing()||(append||replace)&&selected()!==target)return
+      if(replace){
+        const proposal={...project.wardrobe,items:[...project.wardrobe.items]}
+        replaceProjectPart(proposal,target.id,item)
+        checkWardrobeSize(proposal)
+        ctx.edit(s=>{s.wardrobe=proposal;ui.showOutfit()},'commit',{panel:true})
+        return
+      }
       ctx.edit(s=>{
         const w=s.wardrobe??=createWardrobe()
         if(append){

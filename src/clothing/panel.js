@@ -23,6 +23,8 @@ function imports(ctx){
   const file=div('garment-files',
     button('Garment or 2D block (.zmod)',()=>ui.importGarment(),'FileJson2','link'),
     selectedGarment(ctx.s.wardrobe)?.type==='custom'?button('Add block to pattern',()=>ui.importGarment(true),'Plus','link'):null,
+    ['projectProp','projectGarment'].includes(selectedGarment(ctx.s.wardrobe)?.type)?
+      button('Replace selected mesh',()=>ui.importGarment(false,true),'FileJson2','link'):null,
     button('Fit GLB',()=>ctx.addGarment('outer'),'FileBox','link'))
   file.hidden=true
   const load=attr(button('Import',()=>{

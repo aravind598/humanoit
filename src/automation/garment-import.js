@@ -1,5 +1,5 @@
 import {RigidClothingError} from '../clothing/project-geometry.js'
-import {addGarment,createWardrobe,normalizeWardrobe,packWardrobe} from '../clothing/wardrobe.js'
+import {PartReplacementError,replaceProjectPart,addGarment,createWardrobe,normalizeWardrobe,packWardrobe} from '../clothing/wardrobe.js'
 import {checkWardrobeSize} from '../clothing/wardrobe-size.js'
 import {garmentSlot} from '../clothing/definitions.js'
 import {materialFields} from '../clothing/shader-settings.js'
@@ -13,6 +13,9 @@ import {checkPattern} from './pattern.js'
 // One partial upload per editor grant. Only the final chunk can change the
 // project. Keep byte buffers outside the undo history and never read paths.
 const transfers=new WeakMap()
+// versionOf is scoped to one editor state. Do not retain a closed project here.
+/** @type {WeakMap<AbortSignal, {version:string,selected:string,item:ReturnType<typeof replaceProjectPart>}>} */
+const swaps=new WeakMap()
 export function discardUpload(transfer){transfers.delete(transfer)}
 export function collect(transfer,{s,origin},{version,format,id,region,chunk},mapKey){
   const {offset,data,final}=chunk
@@ -108,12 +111,18 @@ async function prepare(s,bytes,{format,id,region='whole'},signal){
     applyZfab(copy,region,bytes)
     return {wardrobe,receipt:{id,region}}
   }
-  if(items.length>=32)throw new CommandError('The outfit already has 32 layers.')
+  if(format!=='replacement'&&items.length>=32)throw new CommandError('The outfit already has 32 layers.')
   const receipt={}
   const item=format==='zmod'?readZmod(bytes,({omittedJoins,skippedParts})=>{
     Object.assign(receipt,{omittedJoins,skippedParts})
   }):await readGarment(bytes,signal)
   checkPattern(item)
+  if(format==='replacement'){
+    const target=items.find(layer=>layer.id===id)
+    if(!isProject(target))throw new CommandError('Choose a worn project mesh from humanoit_list_parts.')
+    replaceProjectPart(wardrobe,id,item)
+    return {wardrobe,receipt:{id}}
+  }
   // addGarment can hide previous footwear. Detach those layer headers
   // first so a rejected import cannot change their visibility.
   if(garmentSlot(item.type)==='feet'){
@@ -124,10 +133,53 @@ async function prepare(s,bytes,{format,id,region='whole'},signal){
   return {wardrobe,receipt:{...receipt,added:added.id},added}
 }
 
-export async function run(ctx,name,args,{signal,guard,transfer=ctx}){
+const isProject=item=>item?.type==='projectProp'||item?.type==='projectGarment'
+
+export async function run(ctx,name,args,{signal,guard,transfer=ctx,files}){
   const {s,origin}=ctx
+  if(name==='humanoit_list_parts'){
+    if(s.engine!=='epic')throw new CommandError('Choose a MetaHuman character to inspect the outfit.')
+    const layers=(s.wardrobe?.items??[]).filter(isProject).map(item=>({
+      id:item.id,type:item.type,visible:item.visible,selected:s.wardrobe.selected===item.id,
+      anchor:item.geometry.anchor,regions:Object.keys(item.regions),...(files&&{label:item.name})
+    }))
+    return {version:versionOf(ctx),layers}
+  }
+  if(name==='humanoit_edit_part'){
+    ready(ctx,args.version)
+    const item=s.wardrobe?.items.find(i=>i.id===args.id)
+    if(!isProject(item))throw new CommandError('Choose a worn project mesh from humanoit_list_parts.')
+    guard()
+    let applied=false
+    ctx.edit(state=>{
+      if(args.select){
+        state.wardrobe.selected=item.id
+        if(ctx.tab==='Clothing')ctx.clothing.showOutfit()
+      }
+      if(args.label)item.name=args.label
+      applied=true
+    },'commit',{panel:true})
+    if(!applied||ctx.s!==s)throw new CommandError('The editor rejected the part edit.')
+    return {id:args.id,version:versionOf(ctx)}
+  }
+  // A distinct internal format keeps replacement chunks separate from imports.
+  const replace=name==='humanoit_replace_part'
+  if(replace)args={...args,format:'replacement'}
   try{
     ready(ctx,args.version)
+    if(name==='humanoit_restore_part'){
+      const prev=swaps.get(transfer)
+      if(!prev||prev.version!==args.version||prev.item.id!==args.id)
+        throw new CommandError('No matching replacement in this session.')
+      const wardrobe={...s.wardrobe,selected:prev.selected,
+        items:s.wardrobe.items.map(item=>item.id===args.id?prev.item:item)}
+      checkWardrobeSize(wardrobe)
+      guard()
+      ctx.edit(state=>{state.wardrobe=wardrobe},'commit',{panel:true})
+      if(ctx.s!==s||s.wardrobe!==wardrobe)throw new CommandError('The editor rejected the restore.')
+      swaps.delete(transfer)
+      return {id:args.id,version:versionOf(ctx)}
+    }
     const bytes=collect(transfer,ctx,args)
     if(!(bytes instanceof Uint8Array))return bytes
     const {wardrobe,added,receipt}=await prepare(s,bytes,args,signal)
@@ -136,8 +188,10 @@ export async function run(ctx,name,args,{signal,guard,transfer=ctx}){
     ready(ctx,args.version)
     try{checkWardrobeSize(wardrobe)}
     catch{throw new CommandError('Reduce garment textures or layers to fit the wardrobe budget.')}
+    const previous=s.wardrobe
     ctx.edit(state=>{
       state.wardrobe=wardrobe
+      if(replace&&ctx.tab==='Clothing')ctx.clothing.showOutfit()
       if(!added)return
       state.look.clothing=true
       state.look.shade='studio'
@@ -146,12 +200,17 @@ export async function run(ctx,name,args,{signal,guard,transfer=ctx}){
       if(ctx.tab==='Clothing')ctx.clothing.showOutfit()
     },'commit',{panel:true})
     if(ctx.s!==s||s.wardrobe!==wardrobe)throw new CommandError('The editor rejected the garment import.')
-    return {version:versionOf(ctx),...receipt}
+    const version=versionOf(ctx)
+    if(replace)swaps.set(transfer,{version,selected:previous.selected,
+      item:previous.items.find(i=>i.id===args.id)})
+    return {version,...receipt}
   }catch(error){
     transfers.delete(transfer)
     signal.throwIfAborted()
     if(error instanceof CommandError)throw error
-    if(error instanceof RigidClothingError)throw new CommandError(error.message)
+    if(error instanceof RigidClothingError||error instanceof PartReplacementError)throw new CommandError(error.message)
+    if(name==='humanoit_restore_part')throw new CommandError('Could not restore the previous mesh.')
+    if(replace)throw new CommandError('Invalid replacement. Check the .garment.json and restart at offset 0.')
     throw new CommandError('Invalid or unsupported .'+args.format+' file. Check the data and upload again from offset 0.')
   }
 }

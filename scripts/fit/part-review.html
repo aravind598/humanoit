@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Part review · Humanoit</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#161a20;color:#f4f1e7;font:15px/1.45 system-ui;display:grid;grid-template-columns:minmax(0,1fr) 340px}
+main{height:100dvh;position:relative;background:radial-gradient(#394352,#12161d)}
+canvas{display:block;width:100%;height:100%}aside{padding:22px;max-height:100dvh;overflow:auto}
+h1{font-size:24px;margin:0}p,output{color:#bdcad8}output{display:block;overflow-wrap:anywhere}
+button,select,input{background:#29323e;color:inherit;font:inherit;padding:9px;border:1px solid #53606d;border-radius:6px;margin:4px 0;max-width:100%}
+button{cursor:pointer}button:hover,button[aria-pressed=true]{border-color:#fcbd62;color:#fcbd62}
+#list{max-height:24dvh;overflow:auto}output:not(:empty){margin:10px 0;color:#65ecd9}
+#list button,input:not([type=checkbox]),select{width:100%;text-align:left}
+nav{position:absolute;top:12px;left:16px}#save{background:#ffc46a;color:#182333;font-weight:600}
+@media(max-width:740px){body{display:block}main{height:48dvh}aside{max-height:none}}
+</style>
+<main><canvas aria-label="Orbit by dragging. Choose parts in the list."></canvas>
+<nav><button id="explode">Explode</button> <button id="reset">Assemble</button></nav></main>
+<aside>
+<h1>Part review</h1>
+<p>Open a flat-color GLB. Check names and seams before exporting a copy.</p>
+<input id="file" type="file" accept=".glb" aria-label="Local GLB">
+<div id="list"></div>
+<output aria-live="polite"></output>
+<section hidden>
+<label><input type="checkbox" id="paint"> Pick faces on the selected primitive</label>
+<label>Triangle numbers, starting at 0<input id="faces" maxlength="480000" placeholder="0,1,2"></label>
+<button id="preview">Preview mask</button> <button id="clear">Clear</button>
+<button id="mask">Save mask</button>
+<p>Masks can leave open edges. Check both sides and export each separately.</p>
+<label>Export<select id="side"><option value="whole">Whole selection</option><option value="selected">Masked faces</option><option value="rest">Remaining faces</option></select></label>
+<label>Confirm label<input id="label" maxlength="80"></label>
+<label>Coordinate frame<select id="anchor"><option value="">Choose joint or garment</option></select></label>
+<button id="save">Save garment copy</button>
+</section>
+</aside>
+<script type="module" src="./part-review.js"></script>
+</html>
