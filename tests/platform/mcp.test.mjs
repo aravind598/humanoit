@@ -75,8 +75,19 @@ test('control, viewport capture and project permissions are independent of read-
   const ctx={s:{engine:'epic',look:{}},tab:'Body'}
   const call=(name,options={},args={},access='control')=>runEditorCommand(ctx,access,'humanoit_'+name,args,options)
   assert.throws(()=>call('set_preview',{},{renderStyle:'anime'},'inspect'),/Inspect only/)
-  for(const name of ['get_preview','inspect_geometry','list_controls','measurements','capture','list_projects'])
+  const controlOnly = [
+    'get_preview',
+    'highlight_geometry',
+    'inspect_geometry',
+    'list_controls',
+    'measurements',
+    'capture',
+    'list_projects'
+  ]
+  for (const name of controlOnly)
     assert.throws(()=>call(name,{files:true,capture:true},{},'inspect'),/Inspect only/)
+  const audit = {components: [{id: 'body'}]}
+  assert.throws(() => call('audit_character', {files: true, capture: true}, audit, 'inspect'), /Inspect only/)
   assert.throws(()=>call('measure_extremity',{files:true,capture:true},{area:'hands',side:'left'},'inspect'),/Inspect only/)
   assert.throws(()=>call('capture',{files:true}),/allow viewport captures/)
   assert.throws(()=>call('list_projects',{capture:true}),/allow project files/)

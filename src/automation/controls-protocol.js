@@ -1,4 +1,6 @@
 import {z} from 'zod'
+import {baseline} from '../conform/diagnostic-schema.js'
+import {qualityQuery, qualityResult} from './quality-protocol.js'
 import {validAsset} from '../platform/project-file.js'
 import {animeFields,realisticFields} from '../studio/preview-fields.js'
 
@@ -58,13 +60,6 @@ const componentId=z.string().min(1).max(256)
 const poseProbe=z.strictObject({
   joint:z.string().min(1).max(64),axis:z.enum(['x','y','z']),degrees:z.number().min(-120).max(120)
 })
-const baseline=z.strictObject({
-  id:componentId,source:z.enum(['editor','glb']),against:componentId.nullable(),zone:z.string().max(32).nullable(),
-  regions:z.array(z.tuple([z.string().max(32),z.int()])).max(32),
-  targetLayout:z.string().max(64).nullable(),
-  layout:z.string().max(64),bounds:z.tuple([xyz,xyz]),vertices:z.array(z.int()).max(8),
-  landmarks:z.array(xyz.nullable()).max(8),metrics:z.array(z.number().nullable()).length(7)
-})
 export const geometryQuery=z.strictObject({
   budget:z.strictObject({triangles:z.int().min(0).optional(),estimatedDraws:z.int().min(0).optional(),
     rgba8Bytes:z.int().min(0).optional()}).optional(),
@@ -78,6 +73,29 @@ export const geometryQuery=z.strictObject({
 })
 
 export const commands={
+  humanoit_highlight_geometry: {
+    description:
+      'Temporarily outline selected triangle IDs in the editor using a fresh audit highlight token. ' +
+      'Omit both arguments to clear. Never edits a project.',
+    inputSchema: z.strictObject({
+      highlight: z.string().uuid().optional(),
+      faces: z.array(z.int().nonnegative()).min(1).max(8).optional()
+    }),
+    outputSchema: z.strictObject({shown: z.int().min(0).max(8)})
+  },
+  humanoit_audit_character: {
+    description:
+      'Read-only character quality report. Requires control. ' +
+      'Choose up to four mesh IDs from inspect_geometry, ' +
+      'optionally against another mesh. Pass prior history or a reference profile for regressions and export checks. ' +
+      'playbackFrames observes already running motion. No files or images.',
+    inputSchema: qualityQuery,
+    readOnly: true,
+    outputSchema: qualityResult.extend({
+      source: z.literal('editor'),
+      playback: qualityResult.shape.playback.max(6)
+    })
+  },
   humanoit_inspect_geometry:{
     description:'Read current CPU figure geometry in metres. Requires control. Page with offset. Select id (e.g. body) for topology, up to eight vertex landmarks, world point distance and region [min,max]. Use nearest.indices as vertices to sample the surface. Set audit for rig regions, anatomy, islands, UV and cost. Use zone to filter joints, against for mesh clearance, poses for weighted rotation probes and baseline for differences. No images or files.',
     inputSchema:geometryQuery,readOnly:true,

@@ -63,7 +63,7 @@ function anatomy(body,model,matrix){
     landmarks:Object.fromEntries(Object.entries(diagnostics.landmarks).map(([key,p])=>[key,world(p)]))}
 }
 
-export function inspectFigure(ctx,query){
+function figureItems(ctx, query, captureBinding = false) {
   const {figure}=ctx.stage,model=ctx.stage.model??ctx.model
   const items=[]
   function visit(node,path,parent,visible){
@@ -76,6 +76,10 @@ export function inspectFigure(ctx,query){
       // The fitted body uses the native CPU surface, before UV duplication and trimming.
       const g=body?figure.geometry:node.geometry,pos=g?.attributes.position
       const materials=Array.isArray(node.material)?node.material:[node.material]
+      if (captureBinding) {
+        entry.node = node
+        entry.geometry = g
+      }
       entry.vertices=pos?.count??0
       entry.primitives=g?.groups.length||1
       entry.read=(detail,collect)=>{
@@ -91,6 +95,26 @@ export function inspectFigure(ctx,query){
           p.applyMatrix4(node.matrixWorld).toArray(world,3*i)
           if(rest)p.fromArray(rest,i*3).applyMatrix4(node.matrixWorld).toArray(bind,3*i)
         }
+        if (captureBinding) {
+          const {origin, stage} = ctx,
+            index = g.index,
+            version = pos.version,
+            revision = index?.version
+          const transform = node.matrixWorld.clone(),
+            weights = node.morphTargetInfluences?.slice()
+          const route = path.split('/').slice(1).map(Number)
+          // In-place attribute writes need not advance Three's upload version.
+          function valid() {
+            if (ctx.stage !== stage || ctx.origin !== origin || stage.figure !== figure) return false
+            const selected = route.reduce((ancestor, i) => ancestor?.children[i], figure.group)
+            if (selected !== node || !transform.equals(node.matrixWorld)) return false
+            if ((body ? figure.geometry : node.geometry) !== g) return false
+            if (g.attributes.position !== pos || pos.version !== version) return false
+            if (g.index !== index || index?.version !== revision) return false
+            return !weights?.some((value, i) => node.morphTargetInfluences?.[i] !== value)
+          }
+          entry.binding = {node, geometry: g, body, world, corners: index?.array.slice(), valid}
+        }
         if(collect){
           const tex=g.attributes.uv
           let uv
@@ -102,7 +126,44 @@ export function inspectFigure(ctx,query){
           const maps=slots.flatMap(slot=>Object.values(slot))
           const base=materials.length===1?materials[0]?.map:null
           const texture=base?.image&&!base.channel?material(materials[0],true).maps.map:null
-          collect({world,index:g.index?.array,uv,maps,texture,unresolvedBaseColor:slots.some(slot=>slot.map===null),
+          function materialAt(face) {
+            if (!Array.isArray(node.material)) return 0
+            const corner = face * 3
+            return g.groups.find(group => corner >= group.start && corner < group.start + group.count)
+              ?.materialIndex
+          }
+          function finish(slotMaterial, slot) {
+            let mode = 'OPAQUE'
+            if (slotMaterial?.transparent) mode = 'BLEND'
+            else if (slotMaterial?.alphaTest) mode = 'MASK'
+            return {
+              metallic: slotMaterial?.metalness ?? null,
+              roughness: slotMaterial?.roughness ?? null,
+              opacity: slotMaterial?.opacity ?? null,
+              mode,
+              color: slotMaterial?.color?.toArray() ?? null,
+              doubleSided: slotMaterial?.side === 2,
+              channels: Object.keys(slots[slot]).sort()
+            }
+          }
+          const missingUV = slots.map((maps, slot) =>
+            Object.keys(maps).some(key => {
+              const channel = materials[slot][key].channel ?? 0
+              return !g.attributes[channel === 0 ? 'uv' : 'uv' + channel]
+            })
+          )
+          collect({
+            world,
+            index: g.index?.array,
+            uv,
+            maps,
+            texture,
+            missingUV,
+            unresolvedBaseColor: slots.some(slot => slot.map === null),
+            morphCount: node.morphTargetInfluences?.length ?? 0,
+            materialCount: materials.length,
+            materialAt: g.groups.length > 256 ? null : materialAt,
+            finishes: materials.slice(0, 8).map(finish),
             materialScanTruncated:materials.length>slots.length,draws:Array.isArray(node.material)?g.groups.length:1,
             rig:editorRig(body?ctx.body:null,model,node,pos.count),
             anatomy:body&&ctx.body.engine==='epic'?()=>anatomy(ctx.body,model,node.matrixWorld):null})
@@ -119,5 +180,58 @@ export function inspectFigure(ctx,query){
     node.children.forEach((child,i)=>visit(child,path+'/'+i,id,visible))
   }
   visit(figure.group,'figure',null,true)
-  return report('editor',items,query)
+  return items
 }
+
+function inspectFigure(ctx, query) {
+  return report('editor', figureItems(ctx, query), query)
+}
+async function auditFigure(ctx, query, guard) {
+  const {quality} = await import('../conform/character-quality.js')
+  const {bindHighlights} = await import('./quality-highlight.js')
+  guard()
+  const {origin, body, stage, motion} = ctx,
+    clip = motion?.id
+  const items = figureItems(ctx, {}, true)
+  const result = quality('editor', items, query)
+  bindHighlights(ctx, items, motion?.playing ? [] : result.reports)
+  const ids = query.components.flatMap(c => [c.id, c.against]).filter(Boolean)
+  const selected = ids.map(id => items.find(item => item.id === id))
+  let time = motion?.time
+  for (let i = 0; i < (query.playbackFrames ?? 0); i++) {
+    if (!motion?.playing) {
+      result.playback.push({unavailable: 'Playback is not running.'})
+      break
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+    guard()
+    if (
+      ctx.origin !== origin ||
+      ctx.body !== body ||
+      ctx.stage !== stage ||
+      ctx.motion !== motion ||
+      motion.id !== clip ||
+      !motion.playing ||
+      !Number.isFinite(motion.time) ||
+      motion.time === time
+    ) {
+      result.playback.push({unavailable: 'Playback stopped, stalled or changed.'})
+      break
+    }
+    time = motion.time
+    const next = figureItems(ctx, {}, true)
+    const changed = ids.some((id, k) => {
+      const current = next.find(item => item.id === id)
+      return current?.node !== selected[k]?.node || current?.geometry !== selected[k]?.geometry
+    })
+    if (changed) {
+      result.playback.push({unavailable: 'Component changed during playback.'})
+      break
+    }
+    const frame = quality('editor', next, query, null, true)
+    result.playback.push({time, components: frame.reports.map(r => r.frame ?? {unavailable: r.unavailable})})
+  }
+  return result
+}
+
+export {auditFigure, inspectFigure}

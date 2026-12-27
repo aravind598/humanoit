@@ -10,7 +10,11 @@ import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const url=new URL('?qa=1&preset=asian&motion=off',process.env.HUMANOIT_URL||'http://127.0.0.1:5848/editor')
 assert(['127.0.0.1','localhost','[::1]'].includes(url.hostname),'Use a loopback development editor')
-const browser=await chromium.launch({channel:'chrome',args:['--enable-unsafe-swiftshader']})
+const qualityOnly = process.argv.includes('--quality')
+const browser = await chromium.launch({
+  channel: qualityOnly ? 'msedge' : 'chrome',
+  args: ['--enable-unsafe-swiftshader']
+})
 const home=await mkdtemp(join(tmpdir(),'humanoit-mcp-test-'))
 const client=new Client({name:'refinement-qa',version:'1.0.0'})
 const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'reduce'})
@@ -48,10 +52,21 @@ async function capture(){
   return tiles
 }
 try{
+  if (qualityOnly)
+    await page.route('**/*', r =>
+      new URL(r.request().url()).origin === url.origin ? r.continue() : r.abort()
+    )
   await page.goto(url.href)
   await page.waitForFunction(()=>window.humanoit&&!humanoit.loading,null,{timeout:90000})
   assert.equal(new URL(page.url()).origin,url.origin)
-  const script=fileURLToPath(new URL('../../mcp/server.mjs',import.meta.url))
+  const script = fileURLToPath(
+    new URL(
+      process.argv.includes('--packaged')
+        ? '../../output/quality-package/mcp/server.mjs'
+        : '../../mcp/server.mjs',
+      import.meta.url
+    )
+  )
   await client.connect(new StdioClientTransport({command:process.execPath,args:[script,url.origin],
     env:{HOME:home,USERPROFILE:home,LOCALAPPDATA:home,XDG_CONFIG_HOME:home}}))
   const port=Number(process.env.HUMANOIT_MCP_PORT||5867)
@@ -61,6 +76,75 @@ try{
   },port)
   await run('pair',{code,port})
   assert.equal((await run('inspect')).access,'control')
+  if (qualityOnly) await checkQuality()
+  else await checkRefinement()
+} finally {
+  await client.close()
+  await browser.close()
+  await rm(home, {recursive: true, force: true})
+}
+
+async function checkQuality() {
+  const snapshot = () =>
+    page.evaluate(() => JSON.stringify([humanoit.snapshot(), humanoit.undo.length, humanoit.redo.length]))
+  const before = await camera(),
+    state = await snapshot()
+  const overlay = page.locator('[data-geometry-highlight] polygon')
+  assert.equal(await overlay.count(), 0)
+  const meshes = []
+  for (let offset = 0; offset !== null;) {
+    const inventory = await run('inspect_geometry', {offset})
+    meshes.push(...inventory.rows.filter(r => r.visible && r.triangles > 0 && r.id !== 'body'))
+    offset = inventory.next
+  }
+  console.log('other visible CPU meshes', meshes.length)
+  const auditTool = (await client.listTools()).tools.find(t => t.name === 'humanoit_audit_character')
+  assert(auditTool.annotations.readOnlyHint)
+  assert((await call('audit_character', {components: [{id: 'body'}], path: 'file.glb'})).isError)
+  const start = performance.now()
+  const components = [
+    {id: 'body', shoulderTolerance: 0.1},
+    {id: meshes[0].id, against: 'body'}
+  ]
+  const report = await run('audit_character', {components, playbackFrames: 1})
+  console.log({
+    auditMs: performance.now() - start,
+    bytes: JSON.stringify(report).length,
+    profiles: report.reports.map(r => !!r.profile),
+    samples: report.reports[1].area?.samples
+  })
+  assert(report.reports.every(r => r.profile))
+  assert(report.playback[0].unavailable)
+  const first = report.reports[0]
+  const highlight = first.highlight,
+    faces = [first.geometry.selection.faces[0].face]
+  assert((await call('highlight_geometry', {highlight, faces: [9999999]})).isError)
+  assert.equal((await run('highlight_geometry', {highlight, faces})).shown, 1)
+  assert((await overlay.getAttribute('points')).length > 0)
+  await run('highlight_geometry', {})
+  assert.equal(await overlay.count(), 0)
+  const accessory = report.reports[1]
+  assert.equal((await run('highlight_geometry', {highlight: accessory.highlight, faces: [0]})).shown, 1)
+  assert.equal(await overlay.count(), 1)
+  const second = await run('audit_character', {components: [{id: 'body', reference: first.profile}]})
+  assert((await call('highlight_geometry', {highlight, faces})).isError)
+  await run('highlight_geometry', {})
+  assert.equal(await overlay.count(), 0)
+  assert.deepEqual(second.reports[0].comparison.changed, {})
+  assert.equal(second.reports[0].comparison.silhouettes.front, 1)
+  assert.deepEqual(await camera(), before)
+  assert((await snapshot()) === state)
+  await page.evaluate(() => humanoit.motion.start('FootRaise', 1, 0))
+  const playing = await run('audit_character', {components: [{id: 'body'}], playbackFrames: 2})
+  console.log(
+    'sampled motion',
+    playing.playback.map(f => f.time ?? f.unavailable)
+  )
+  assert(playing.playback.length === 2 && playing.playback.every(f => f.components?.[0]?.bounds))
+  await page.evaluate(() => humanoit.motion.stop())
+}
+
+async function checkRefinement(){
   const geometry=(await client.listTools()).tools.find(t=>t.name==='humanoit_inspect_geometry')
   assert(geometry.annotations.readOnlyHint)
   assert((await call('inspect_geometry',{path:'file.glb'})).isError)
@@ -166,8 +250,4 @@ try{
   assert(await unchanged())
   await saved.dispose()
   console.log('Refinement passed')
-}finally{
-  await client.close()
-  await browser.close()
-  await rm(home,{recursive:true,force:true})
 }
