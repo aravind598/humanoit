@@ -3,6 +3,7 @@
 import {nightDesigns} from './night.js'
 import {checkRigidObject,meshRegions,readProjectGeometry} from './project-geometry.js'
 import {projectObjectFit} from './project-object-fit.ts'
+import {hasSurfaceAttachment,requireUnlinked,wardrobeHasSurfaceAttachment} from './surface-attachment.ts'
 import {normalizeDrape} from './drape.js'
 import {createPattern,normalizePattern,validateGathers} from './pattern.js'
 import {isTextile,materialFields,normalizeMaterial,shaderDefaults} from './shader-settings.js'
@@ -253,6 +254,9 @@ export function setBaseCoverage(item,value){
   else item.baseCoverage=value
 }
 function buildGarment(type,options,maps){
+  if(hasSurfaceAttachment(options)){
+    throw new Error('Surface attachment imports are not available yet.')
+  }
   if(!read(templates,type))throw Error('Unknown garment type.')
   const template=templates[type]
   let accessory
@@ -298,6 +302,9 @@ function buildGarment(type,options,maps){
   return item
 }
 export function createGarment(type,options={}){
+  if(hasSurfaceAttachment(options)){
+    throw new Error('Surface attachment imports are not available yet.')
+  }
   if(type==='accessory'&&options.accessory===undefined)options={...options,accessory:blankAccessory()}
   return buildGarment(type,options)
 }
@@ -343,6 +350,7 @@ function indexOf(wardrobe,id){
   return i
 }
 export function removeGarment(wardrobe,id=wardrobe.selected){
+  requireUnlinked(wardrobe,id)
   const i=indexOf(wardrobe,id)
   const [removed]=wardrobe.items.splice(i,1)
   if(id===wardrobe.selected)wardrobe.selected=wardrobe.items[i]?.id??wardrobe.items.at(-1)?.id??null
@@ -355,6 +363,7 @@ export function moveGarment(wardrobe,id,index){
   return item
 }
 export function duplicateGarment(wardrobe,id=wardrobe.selected){
+  requireUnlinked(wardrobe,id)
   const i=indexOf(wardrobe,id)
   const item=structuredClone(wardrobe.items[i])
   item.id=newId()
@@ -362,6 +371,7 @@ export function duplicateGarment(wardrobe,id=wardrobe.selected){
   return insert(wardrobe,item,i)
 }
 export function resetGarment(wardrobe,id=wardrobe.selected){
+  requireUnlinked(wardrobe,id)
   const i=indexOf(wardrobe,id),{type,name,side,digit,visible,accessory,geometry}=wardrobe.items[i]
   return wardrobe.items[i]=createGarment(type,{id,name,side,digit,visible,accessory,geometry})
 }
@@ -457,6 +467,10 @@ function textureTable(){
 }
 export function packWardrobe(wardrobe){
   if(wardrobe==null)return undefined
+  // Until the bound archive version and runtime guards are ready, never emit a link in v1/v2.
+  if(wardrobeHasSurfaceAttachment(wardrobe)){
+    throw new Error('Surface attachment packing is not available yet.')
+  }
   const {maps,intern}=textureTable()
   const items=wardrobe.items.map(item=>{
     // Check gather density on hidden layers too, without rebuilding a mesh.
