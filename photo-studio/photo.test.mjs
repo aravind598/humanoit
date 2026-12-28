@@ -823,6 +823,53 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   assert.ok(reach > 0.6 && reach < 0.7)
   // The penumbra stays 4 mm however tight the framing.
   assert.ok(Math.abs((lamp.shadow.radius * reach * 2) / lamp.shadow.mapSize.x - 0.004) < 1e-9)
+  // The rear lamps cast too, from their own directions, so neither shines through the head.
+  const casters = /** @type {DirectionalLight[]} */ ([])
+  for (const child of scene.children) {
+    if (child instanceof DirectionalLight && child.castShadow) {
+      casters.push(child)
+    }
+  }
+  const rear = casters.slice(1)
+  assert.equal(rear.length, 2)
+  for (const light of rear) {
+    assert.ok(light.position.z < target.z && light.target.position.equals(target))
+  }
+  // Maps are redrawn on request only: not for an orbit, again for another target or framing.
+  const pending = () => {
+    const flags = []
+    for (const {shadow} of casters) {
+      flags.push(!shadow.autoUpdate && shadow.needsUpdate)
+      shadow.needsUpdate = false
+    }
+    return flags
+  }
+  assert.deepEqual(pending(), [true, true, true])
+  camera.position
+    .sub(target)
+    .applyAxisAngle(new Vector3(0, 1, 0), 0.4)
+    .add(target)
+  const orbit = camera.position
+    .clone()
+    .sub(target)
+    .multiplyScalar(Math.tan((10 * Math.PI) / 180))
+  camera.position.copy(target).add(orbit.divideScalar(Math.tan((15.5 * Math.PI) / 180)))
+  look.lens(target)
+  assert.deepEqual(pending(), [false, false, false])
+  target.y += 0.1
+  stand()
+  assert.deepEqual(pending(), [true, true, true])
+  // A close view keeps the rear maps wide enough to hold the head.
+  camera.position.set(0, 1.1, 0.1)
+  look.lens(target)
+  assert.deepEqual(pending(), [true, true, true])
+  assert.ok(lamp.shadow.camera.right < 0.2)
+  const freedRear = []
+  for (const {shadow} of rear) {
+    assert.equal(shadow.camera.right, 0.2)
+    freedRear.push(t.mock.method(shadow, 'dispose'))
+  }
+  target.y -= 0.1
   look.present(false, record('move'))
   look.draw(1024)
   assert.deepEqual([calls, sizes, drawn], [[], [1024], 1])
@@ -836,6 +883,9 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
     (/** @type {Readonly<{mock: Readonly<{callCount: () => number}>}>} */ spy) => spy.mock.callCount()
   )
   assert.deepEqual(counts, [2, 1, 1, 1])
+  for (const spy of freedRear) {
+    assert.equal(spy.mock.callCount(), 1)
+  }
   // Occlusion at half size, to save frame time.
   const occluder = occlusion.mock.calls[0]?.this
   assert.ok(occluder instanceof GTAONode)
