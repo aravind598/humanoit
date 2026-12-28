@@ -394,7 +394,7 @@ export function clothingWorkspace(ctx){
         !publication&&item.pattern&&item.id===highlight?.id?highlight.region:null,
         item.type==='skirt'||item.type==='dress'?bands:null)
       // A decoration follows its parent and must never become one of the parent's colliders.
-      if (attached) {
+      if (attached && !surfaces.restored(item, instance)) {
         continue
       }
       if(animatedMeshes.has(item.id))instance.group.children[0].renderOrder=animatedMeshes.get(item.id).renderOrder
@@ -449,7 +449,7 @@ export function clothingWorkspace(ctx){
     // An empty stack renders exactly like switching clothing off. Keep
     // this derived visibility out of project data and undo history.
     if(look.clothing!==false&&!hasClothing(ctx.s))look={...look,clothing:false}
-    surfaces.frame(look, records)
+    surfaces.frame(look, records, frame)
     if(look.bodyEditing)return underLayer(look,ctx.s.wardrobe?.items??[])
     // During publication the original garments are detached. Their
     // preview bindings still belong to the pose we are about to restore.

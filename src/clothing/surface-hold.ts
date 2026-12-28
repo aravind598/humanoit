@@ -5,8 +5,9 @@ type Records = Readonly<{get: (id: string) => unknown; values: () => Iterable<un
 interface Hold {
   readonly begin: (items: unknown, records: Records) => void
   readonly withhold: (item: unknown, instance: unknown) => boolean
+  readonly restored: (item: unknown, instance: unknown) => boolean
   readonly preview: (records: Records) => void
-  readonly frame: (look: unknown, records: Records) => void
+  readonly frame: (look: unknown, records: Records, frame?: unknown) => void
   readonly previewing: () => boolean
   readonly unavailable: (id: unknown) => boolean
   readonly clear: () => void
@@ -36,6 +37,65 @@ const currentItems = (editor: unknown): unknown => {
       return blocked
     }
 
+// An ordinary update can throw after removing the link. Keep the old draw hidden through every
+// retry. Only a successful native update of the now-unlinked layer may release it.
+type State = 'linked' | 'unbinding'
+interface Tracked {
+  readonly mark: (item: unknown, records: Records) => void
+  readonly begin: Hold['begin']
+  readonly restored: Hold['restored']
+  readonly withhold: Hold['withhold']
+  readonly ids: Map<string, State>
+}
+function track(): Tracked {
+  const ids = new Map<string, State>(),
+    withhold = hide(id => typeof id === 'string' && ids.has(id)),
+    mark = (item: unknown, records: Records): void => {
+      if (isFields(item) && typeof item.id === 'string') {
+        if (linked(item)) {
+          ids.set(item.id, 'linked')
+        }
+        const record = ids.has(item.id) ? records.get(item.id) : undefined
+        if (isFields(record)) {
+          withhold(item, record.instance)
+        }
+      }
+    }
+  return {
+    ids,
+    mark,
+    withhold,
+    begin: (items, records): void => {
+      const layers: readonly unknown[] = Array.isArray(items) ? items : []
+      for (const id of ids.keys()) {
+        if (layers.some(item => isFields(item) && item.id === id)) {
+          ids.set(id, 'unbinding')
+        } else {
+          ids.delete(id)
+        }
+      }
+      for (const item of layers) {
+        mark(item, records)
+      }
+    },
+    restored: (item, instance): boolean => {
+      if (
+        isFields(item) &&
+        typeof item.id === 'string' &&
+        ids.get(item.id) === 'unbinding' &&
+        !linked(item) &&
+        isFields(instance) &&
+        instance.group instanceof Group
+      ) {
+        instance.group.visible = true
+        ids.delete(item.id)
+        return true
+      }
+      return false
+    }
+  }
+}
+
 /**
  * Hold explicit child IDs until their final live surface pose is available. An unresolved child
  * must neither display its joint pose nor become a collider for the layer it follows. The authored
@@ -44,26 +104,9 @@ const currentItems = (editor: unknown): unknown => {
  * @returns {Hold} Per-workspace visibility, preview and clear hooks.
  */
 function surfaceHold(editor: unknown): Hold {
-  let temporary = false
-  const held = new Set<string>(),
-    unavailable = (id: unknown): boolean => typeof id === 'string' && held.has(id),
-    withhold = hide(unavailable),
-    mark = (item: unknown, records: Records): void => {
-      if (isFields(item) && typeof item.id === 'string' && linked(item)) {
-        held.add(item.id)
-        const record = records.get(item.id)
-        if (isFields(record)) {
-          withhold(item, record.instance)
-        }
-      }
-    },
-    begin: Hold['begin'] = (items, records) => {
-      held.clear()
-      const layers: readonly unknown[] = Array.isArray(items) ? items : []
-      for (const item of layers) {
-        mark(item, records)
-      }
-    },
+  let temporary = false,
+    cached = false
+  const {begin, mark, withhold, restored, ids} = track(),
     preview: Hold['preview'] = records => {
       temporary = true
       begin(currentItems(editor), records)
@@ -76,18 +119,22 @@ function surfaceHold(editor: unknown): Hold {
   return {
     begin,
     withhold,
+    restored,
     preview,
-    frame: (look, records): void => {
+    frame: (look, records, frame): void => {
       temporary = false
+      // Cached draws and their status belong to the preview group, not these hidden live instances.
+      cached = isFields(frame) && isFields(frame.preview)
       if (isFields(look) && look.bodyEditing === true) {
         preview(records)
       }
     },
-    previewing: (): boolean => temporary && held.size > 0,
-    unavailable,
+    previewing: (): boolean => temporary && ids.size > 0,
+    unavailable: (id): boolean => !cached && typeof id === 'string' && ids.has(id),
     clear: (): void => {
       temporary = false
-      held.clear()
+      cached = false
+      ids.clear()
     }
   }
 }

@@ -63,7 +63,11 @@ const order = reverse => {
   verify('no authored edits', before === JSON.stringify(items))
   solver.begin([parent, other, plain], records)
   badge.group.visible = true
-  verify('unbind allows the next ordinary solve', !solver.withhold(plain, badge) && badge.group.visible)
+  verify('unbind hides the prior draw until success', solver.withhold(plain, badge) && !badge.group.visible)
+  solver.begin([parent, other, plain], records)
+  verify('failed ordinary solve remains unavailable', solver.unavailable(plain.id) && !badge.group.visible)
+  verify('the linked record can never release this slot', !solver.restored(linked, badge))
+  verify('success restores the ordinary draw', solver.restored(plain, badge) && badge.group.visible)
   verify('no stale status', !solver.unavailable(plain.id))
 }
 
@@ -80,6 +84,8 @@ const previews = () => {
   solver.preview(records)
   verify('direct sculpt preview hides a newly linked worn ID', !badge.group.visible && solver.previewing())
   verify('never reveal hidden neighbors', !spare.group.visible)
+  solver.frame({}, records, {preview: {}})
+  verify('hidden live status does not describe cached playback', !solver.unavailable(plain.id))
   solver.frame({}, records)
   verify('a full frame ends the temporary preview', !solver.previewing())
   badge.group.visible = true
