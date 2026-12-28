@@ -2,6 +2,7 @@ import {BufferGeometry, Group, Mesh, Vector3} from 'three'
 import OutfitMesh from '../../src/automation/outfit-mesh.ts'
 import assert from 'node:assert/strict'
 import {commands as imports} from '../../src/automation/garment-import-protocol.js'
+import {freeze, sameValue} from '../../src/app/snapshots.js'
 import {normalizeWardrobe} from '../../src/clothing/wardrobe.js'
 import {commands as outfits} from '../../src/automation/outfit-protocol.js'
 import {permission} from '../../src/automation/protocol.js'
@@ -122,6 +123,28 @@ await test('a swap keeps the slot and neighbors, and restore is exact and single
     assert.deepEqual(scene.state.wardrobe, session().state.wardrobe)
     assert.throws(restoring(scene, id), /No replaced layer/u)
   }
+})
+
+await test('replacement and restore preserve the native saved document comparison', () => {
+  const scene = session()
+  /** @type {unknown} */
+  const saved = freeze(scene.state, undefined)
+  assert.ok(sameValue(scene.state, saved, 'solved'))
+  swap(scene, worn.id)
+  assert.ok(!sameValue(scene.state, saved, 'solved'))
+  restoring(scene, worn.id)()
+  assert.ok(sameValue(scene.state, saved, 'solved'))
+  assert.throws(restoring(scene, worn.id), /No replaced layer/u)
+  assert.ok(sameValue(scene.state, saved, 'solved'))
+
+  // Restoring an outfit must not clear a separate unsaved edit.
+  Object.assign(scene.state, {name: 'Renamed project'})
+  /** @type {unknown} */
+  const edited = freeze(scene.state, undefined)
+  swap(scene, worn.id)
+  restoring(scene, worn.id)()
+  assert.ok(sameValue(scene.state, edited, 'solved'))
+  assert.ok(!sameValue(scene.state, saved, 'solved'))
 })
 
 /**
