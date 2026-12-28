@@ -874,6 +874,12 @@ await test('only eyeballs with lids around them change material, and get the ori
   assert.ok(middle && Math.abs(middle.x - 4) < 0.01 && Math.abs(middle.y + 4) < 0.01)
   restore()
   assert.deepEqual([eye.material === original, freed.mock.callCount()], [true, 1])
+  const broken = Object.defineProperty(original.clone(), 'map', {
+    get: () => assert.fail('broken eye')
+  })
+  scene.add(new Mesh(globe, broken))
+  assert.throws(() => dressEyes(scene), /broken eye/u)
+  assert.equal(eye.material, original)
 })
 
 await test('the portrait box applies and removes the look, and unticks itself when it fails', t => {

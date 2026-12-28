@@ -55,7 +55,7 @@ type Scalar = Node<'float'>
 type Flat = Node<'vec2'>
 type Solid = Node<'vec3'>
 
-// A studio lamp: linear radiance, and its live position and target, which the reflection follows.
+// Radiance is linear; position and target are the scene lamp's live vectors.
 interface Lamp {
   readonly radiance: Readonly<Vector3>
   readonly position: Readonly<Vector3>
@@ -82,14 +82,15 @@ class EyeShader {
   readonly #x: Solid
   readonly #y: Solid
   readonly #z: Solid
+  // Millimetres from the iris centre, and how much of that lies under the cornea.
   readonly #flat: Flat
   readonly #corneal: Scalar
   readonly #dome: Solid
+  // Millimetres under the upper lid and over the lower one.
   readonly #above: Scalar
   readonly #below: Scalar
   readonly #between: Scalar
   readonly #wet: Solid
-  readonly #clear: Scalar
   readonly #mirror: Solid
 
   public constructor(look: Look) {
@@ -103,12 +104,10 @@ class EyeShader {
       .sub(0.5)
       .mul(diameter)
       .sub(vec2(-irisInset * side, -irisDrop))
-    const out = length(this.#flat).div(irisRadius)
-    this.#corneal = smoothstep(0.78, 1.12, out).oneMinus()
+    this.#corneal = smoothstep(0.78, 1.12, length(this.#flat).div(irisRadius)).oneMinus()
     const cap = this.#flat.div(irisRadius * 1.39)
     const rise = sqrt(max(0.01, float(1).sub(dot(cap, cap))))
     this.#dome = normalize(this.#x.mul(cap.x).add(this.#y.mul(cap.y)).add(this.#z.mul(rise)))
-
     const offset = positionWorld.sub(uniform(frame.centre)).mul(1000)
     // Columns run from the nose outwards, and the margins from x = `from` to `to`.
     const [nose, temple] = side > 0 ? [lids.from, lids.to] : [lids.to, lids.from]
@@ -132,24 +131,19 @@ class EyeShader {
     this.#above = margin.x.sub(height)
     this.#below = height.sub(margin.y)
     this.#between = smoothstep(0.02, 0.31, across).mul(smoothstep(0.76, 1, across).oneMinus())
-    // Lamps show only where the cornea is a clean dome: its blend into the globe smears them into shards.
-    this.#clear = smoothstep(0.92, 0.99, out).oneMinus()
-    this.#wet = normalize(mix(normalize(normalWorld), this.#dome, smoothstep(1, 1.12, out).oneMinus()))
+    this.#wet = normalize(mix(normalize(normalWorld), this.#dome, this.#corneal))
     this.#mirror = reflect(this.#view.negate(), this.#wet)
   }
 
   public colour(): Node<'vec4'> {
     const light = this.#light()
-    // The last term is the wet line's share of the diffuse light.
     const line = this.#below.sub(0.25).div(0.12)
     const meniscus = light.mul(exp(line.mul(line).negate()).mul(this.#between)).mul(0.08)
     return vec4(this.#pigment().mul(light).add(this.#gloss()).add(meniscus), 1)
   }
 
-  // How far the iris appears to move under the cornea, compared with a head-on view.
   #parallax(): Flat {
-    const flat = this.#flat
-    const depth = max(0, float(1).sub(dot(flat, flat).div(irisRadius * irisRadius))).mul(chamber)
+    const depth = max(0, float(1).sub(dot(this.#flat, this.#flat).div(irisRadius * irisRadius))).mul(chamber)
     const seen = refract(this.#view.negate(), this.#dome, float(bend))
     const ahead = refract(this.#z.negate(), this.#dome, float(bend))
     return vec2(dot(seen, this.#x), dot(seen, this.#y))
@@ -172,10 +166,8 @@ class EyeShader {
       .mul(mix(vec3(1.23, 0.77, 0.74), vec3(1), this.#between))
   }
 
-  // The sky/ground ambient and the lamps, as Three's own diffuse light.
   #light(): Solid {
     const {lamps, ambient} = this.#look
-    // The iris is slightly concave, unlike the cornea over it.
     const slope = this.#flat.mul(-0.049)
     const hollow = normalize(this.#x.mul(slope.x).add(this.#y.mul(slope.y)).add(this.#z))
     const normal = normalize(mix(normalize(normalWorld), hollow, this.#corneal))
@@ -209,14 +201,12 @@ class EyeShader {
 
   // What the tear film reflects: the lamps and a cool sky, hidden under the lids.
   #gloss(): Solid {
-    const facing = clamp(dot(this.#wet, this.#view), 0, 1)
-    const fresnel = facing.oneMinus().pow(5).mul(0.978).add(0.022)
+    const fresnel = clamp(dot(this.#wet, this.#view), 0, 1).oneMinus().pow(5).mul(0.978).add(0.022)
     const sky = vec3(0.68, 0.97, 1.38)
       .mul(smoothstep(-0.18, 0.55, this.#mirror.y))
       .mul(this.#corneal.mul(0.69).add(0.31))
     const shown = smoothstep(-0.27, 0.66, this.#above).mul(smoothstep(-0.19, 0.67, this.#below))
     return this.#catchlights()
-      .mul(this.#clear)
       .add(sky)
       .mul(min(0.22, fresnel))
       .mul(shown)
@@ -239,13 +229,13 @@ class EyeMaterial extends MeshBasicNodeMaterial {
   }
 }
 
-// Puts the eye material on one eyeball with lids around it. Returns what puts the original back.
+// Builds one eyeball's material. Returns what puts it on, so nothing changes until all have built.
 function dressEye(
   node: unknown,
   shared: Omit<Look, 'frame' | 'lids' | 'side' | 'tint' | 'map'>,
   skin: readonly unknown[],
   middle: Readonly<Vector3>
-): (() => void) | undefined {
+): (() => () => void) | undefined {
   if (!isMesh(node) || !(node.material instanceof MeshStandardMaterial)) {
     return undefined
   }
@@ -260,10 +250,12 @@ function dressEye(
   const material = new EyeMaterial()
   material.name = name
   material.colorNode = new EyeShader({...shared, frame, lids, side, tint: linear(color), map}).colour()
-  node.material = material
-  return (): void => {
-    node.material = original
-    material.dispose()
+  return () => {
+    node.material = material
+    return (): void => {
+      node.material = original
+      material.dispose()
+    }
   }
 }
 
@@ -291,7 +283,7 @@ function dressEyes(scene: Readonly<Pick<Scene, 'traverse' | 'updateMatrixWorld'>
   for (const eye of eyes) {
     middle.addScaledVector(eyeFrame(eye).centre, 1 / eyes.length)
   }
-  const undo = eyes.map(eye => dressEye(eye, {lamps, ambient}, skin, middle))
+  const undo = eyes.map(eye => dressEye(eye, {lamps, ambient}, skin, middle)).map(put => put?.())
   return (): void => {
     for (const restore of undo) {
       restore?.()
