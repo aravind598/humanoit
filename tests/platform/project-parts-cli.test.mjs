@@ -1350,6 +1350,21 @@ try {
     const [restPiece] = rest.geometry.parts
     assert.ok(restPiece)
 
+    // An external edit can rename a part without moving the authored finish to the new key.
+    {
+      const changed = reshaped(part, () => ({region: 'patch'})),
+        original = JSON.stringify({items: [changed], version: 1}),
+        input = `${scratch}/renamed.garment.json`,
+        destination = `${scratch}/renamed-output.garment.json`
+      await writeFile(input, original)
+      const result = run([files.rest, 'join', input, 'head', 'Joined', destination])
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /geometry\.parts\[0\]\.region/u)
+      assert.equal(result.stdout, '')
+      await assert.rejects(stat(destination), {code: 'ENOENT'})
+      assert.equal(await readFile(input, 'utf8'), original)
+    }
+
     // The command: a changed interior leaves an exact remainder and two materials.
     const rebuilt = `${scratch}/rebuilt.garment.json`,
       output = `${scratch}/changed.garment.json`

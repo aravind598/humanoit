@@ -1,4 +1,5 @@
 import {garmentFrames} from './garment-frame.ts'
+import {surfaceChild} from './surface-child.ts'
 import {sandMovementFilter} from '../head/body-surface.js'
 import {isRigid, reportOverlap, seatSkin} from './rigid-seat.ts'
 import {previewSurfaceMesh} from './preview-geometry.js'
@@ -92,6 +93,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
   const group=new Group(),pins=new Map()
   let key,geometry,rest,ref,mesh,cut,pose,collar,base,positions,strain,cloth,last,drag,peak=0,dirty=false
   const frames = garmentFrames(() => item)
+  const child = surfaceChild(() => item, body)
   const support={triangles:body.triangles}
   let contacts,previewPositions,previewNormals,worker
   function cancelFit(){
@@ -153,6 +155,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
   }
   function clear(){
     frames.disconnect()
+    child.disconnect()
     cancelFit()
     mesh?.removeFromParent()
     mesh?.geometry.dispose()
@@ -206,6 +209,8 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     group.add(mesh)
     if (canonical) {
       frames.connect(group, mesh, cut, positions)
+    } else {
+      child.connect(group, mesh, cut, positions, ref)
     }
     cloth={positions,indices:cut.indices,thickness:.002}
     if(supportsPullover(item.type)){
@@ -258,6 +263,13 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     cancelFit()
     if (frames.begin()) {
       last = null
+    }
+    const childUpdate = child.begin()
+    if (childUpdate.retry) {
+      last = null
+    }
+    if (childUpdate.restore) {
+      dirty = true
     }
     item=next
     const model=identity?.()??frame
@@ -315,6 +327,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     previewPositions=null
     if (!moved && !dirty) {
       frames.finish()
+      child.finish(frame)
       return
     }
     if(moved){
@@ -329,6 +342,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
         collar?.(frame,base)
         nightDesigns[item.type]?.pose?.(cut,ref,frame,body,base,item)
       }
+      child.captureMotion(frame, item, same)
       const tree = seatSkin(item, support, frame)
       project(tree,base,contacts,nightDesigns[item.type]?.clearance)
       if(applied){
@@ -362,6 +376,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     if(pins.size||drag)project(bodyColliders(support,{positions:p})[0].tree,positions,null,nightDesigns[item.type]?.clearance)
     publish()
     frames.finish()
+    child.finish(frame)
   }
   function publish(){
     const g=mesh.geometry
@@ -374,8 +389,13 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     }
     dirty=false
   }
+  child.setPublisher(frame => {
+    publish()
+    reportOverlap(item, group, support, frame)
+  })
   return {group,update,previewSurface:still?undefined:previewSurface,bakeInput:still?bakeInput:undefined,rest:still,get baked(){return !!applied&&applied===item.drape&&applied.key===settings},dispose:clear,get cloth(){return cloth},get positions(){return positions},
     reviewFace: frames.review,
+    reviewAttachmentChild: child.review,
     get active(){return dirty},diagnostics:()=>({strain:peak,damage:0}),
     pick(hit){
       if(hit.object!==mesh||!hit.face)return
