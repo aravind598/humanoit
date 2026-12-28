@@ -500,6 +500,115 @@ await test('Node imports, host syntax and types are limited to exact paths', con
   }
 })
 
+// Findings in the candidate when the base holds only `before`.
+async function compare(
+  context: test.TestContext,
+  before: Readonly<Record<string, string>>,
+  after: Readonly<Record<string, string>>
+): Promise<string[]> {
+  const base = fixtureDirectory(context, 'compare-base-')
+  const root = fixtureDirectory(context, 'compare-root-')
+  for (const [directory, files] of Object.entries({[base]: before, [root]: after})) {
+    for (const [file, contents] of Object.entries(files)) {
+      writeFileSync(path.join(directory, file), contents)
+    }
+  }
+  childProcess.execFileSync('git', ['init', '--quiet'], {cwd: base})
+  childProcess.execFileSync('git', ['add', '--force', '--', ...Object.keys(before)], {cwd: base})
+  const issues = await check(base, root, Object.keys(after))
+  return issues.map(issue => `${issue.file}:${String(issue.line)} ${issue.rule}`)
+}
+
+await test('literal members printed in another order stay old, but a new member does not', async context => {
+  const table = (keys: string): string =>
+    [
+      '/**\n * @template {string} K\n * @param {K[]} keys\n * @returns {{[P in K]: P}}\n */',
+      'const make = keys => Object.fromEntries(keys.map(key => [key, key]))',
+      `const table = make(${keys})`,
+      '/** @param {string} name */\nexport const read = name => table[name]\n'
+    ].join('\n')
+  const before = {'table.js': table("['x', 'y']")}
+  // Checking this file first makes TypeScript create "y" before "x".
+  const earlier = "export const first = /** @type {'y'} */ ('y')\n"
+  const reordered = await compare(context, before, {'first.js': earlier, ...before})
+  assert.ok(!reordered.includes('table.js:9 TS7053'))
+  const changed = await compare(context, before, {'table.js': table("['x', 'z']")})
+  assert.ok(changed.includes('table.js:9 TS7053'))
+})
+
+await test('a shortened type printed differently stays old, but a new finding does not', async context => {
+  const rule = 'oxlint/typescript(restrict-plus-operands)'
+  const members = Array.from({length: 12}, (_, index) => `{member${String(index)}: string}`)
+  const declare = (types: readonly string[]): string => `export declare const shape: ${types.join(' | ')}\n`
+  const use = "import {shape} from './shape.ts'\nexport const joined = shape + 'x'\n"
+  const findings = async (from: string, to: string, source = use): Promise<string[]> => {
+    const before = {'shape.ts': from, 'use.ts': use}
+    const issues = await compare(context, before, {'shape.ts': to, 'use.ts': source})
+    return issues.filter(issue => issue.endsWith(rule))
+  }
+  // Reversing the declaration changes which members Oxlint prints, as a different run can.
+  const [first, second] = [declare(members), declare(members.toReversed())]
+  assert.deepEqual(await findings(first, second), [])
+  assert.deepEqual(await findings(first, second, `${use}export const again = shape + 'x'\n`), [
+    `use.ts:3 ${rule}`
+  ])
+  assert.deepEqual(await findings(declare(['string']), first), [`use.ts:2 ${rule}`])
+})
+
+await test('only the shortened type is ignored in an unquoted Oxlint message', async context => {
+  const members = Array.from({length: 12}, (_, index) => `{member${String(index)}: string}`)
+  const use = "import {take, value} from './shape.ts'\ntake(value)\n"
+  const shape = (types: readonly string[], value: string): Record<string, string> => ({
+    'shape.ts': `export declare function take(value: ${types.join(' | ')}): void\nexport declare const value: ${value}\n`,
+    'use.ts': use
+  })
+  const findings = async (after: Readonly<Record<string, string>>): Promise<string[]> => {
+    const issues = await compare(context, shape(members, 'any'), after)
+    return issues.filter(issue => issue.endsWith('oxlint/typescript(no-unsafe-argument)'))
+  }
+  assert.deepEqual(await findings(shape(members.toReversed(), 'any')), [])
+  // An unresolved type changes "type any" to "type error typed", outside the shortened text.
+  assert.deepEqual(await findings(shape(members, 'Missing')), [
+    'use.ts:2 oxlint/typescript(no-unsafe-argument)'
+  ])
+})
+
+await test('a shortened finding stays old when moved, but not at another line or column', async context => {
+  const members = Array.from({length: 12}, (_, index) => `{someRatherLongMemberName${String(index)}: string}`)
+  const long = members.join(' | ')
+  const lines = (first: string, second: string): string =>
+    [
+      `/** @param {${first}} v */`,
+      'export function f(v) {',
+      "  return v + 'x'",
+      '}',
+      `/** @param {${second}} v */`,
+      'export function g(v) {',
+      "  return v + 'x'",
+      '}\n'
+    ].join('\n')
+  const columns = (first: string, second: string): string =>
+    [
+      '/**',
+      ` * @param {${first}} a`,
+      ` * @param {${second}} b`,
+      ' */',
+      "export const h = (a, b) => [a + 'x', b + 'y']\n"
+    ].join('\n')
+  const findings = async (before: string, after: string): Promise<string[]> => {
+    const issues = await compare(context, {'use.js': before}, {'use.js': after})
+    return issues.filter(issue => issue.endsWith('oxlint/typescript(restrict-plus-operands)'))
+  }
+  const before = lines(long, 'string')
+  assert.deepEqual(await findings(before, `// moved\n\n${before}`), [])
+  assert.deepEqual(await findings(before, lines('string', long)), [
+    'use.js:7 oxlint/typescript(restrict-plus-operands)'
+  ])
+  assert.deepEqual(await findings(columns(long, 'string'), columns('string', long)), [
+    'use.js:5 oxlint/typescript(restrict-plus-operands)'
+  ])
+})
+
 const {header, branch, tail} = inspection
 const source = (count: number): string => header + branch.repeat(count) + tail
 const inspectorTests = []

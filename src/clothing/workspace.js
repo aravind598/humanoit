@@ -402,8 +402,8 @@ export function clothingWorkspace(ctx){
       if(animatedMeshes.has(item.id))instance.group.children[0].renderOrder=animatedMeshes.get(item.id).renderOrder
       if(instance.cloth)layers.push(instance.cloth)
     }
+    surfaces.finish(records, frame) // cached playback places linked children too
     if(animated)return underLayer(look,items)
-    surfaces.finish(records, frame)
     if(!publication&&!ctx.motion.active&&!running&&!bake&&!dt&&!gestures?.dragging)trimHidden(items)
     shadeOutfit()
     schedule()
@@ -452,7 +452,7 @@ export function clothingWorkspace(ctx){
     // An empty stack renders exactly like switching clothing off. Keep
     // this derived visibility out of project data and undo history.
     if(look.clothing!==false&&!hasClothing(ctx.s))look={...look,clothing:false}
-    surfaces.frame(look, records, frame)
+    surfaces.frame(look, records)
     if(look.bodyEditing)return underLayer(look,ctx.s.wardrobe?.items??[])
     // During publication the original garments are detached. Their
     // preview bindings still belong to the pose we are about to restore.
@@ -481,6 +481,9 @@ export function clothingWorkspace(ctx){
       if(movingTest())updateGrip(frame,look)
       else if(ctx.s.wardrobe?.items.some(i=>surfaceFamily(i)==='jewelry')||
         Array.from(records.values()).some(r=>surfaceFamily(r.item)==='jewelry'))update(frame,look,0)
+      else if (surfaces.linked()) {
+        update(frame, look, 0)
+      }
       if(previewGroup.visible)shadeOutfit(preview)
       return underLayer(look,preview.items)
     }
@@ -833,7 +836,7 @@ export function clothingWorkspace(ctx){
       cancelBake();resting.schedule();ctx.panel(true)
     },
     restStatus(id){
-      if (attachments.unavailable(id)) {
+      if (attachments.unavailable(id) && !surfaces.placed(id)) {
         return 'Attachment unavailable in cached motion'
       }
       const instance=records.get(id)?.instance,rest=instance?.rest

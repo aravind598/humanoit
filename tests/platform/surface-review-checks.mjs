@@ -228,6 +228,9 @@ const checks = async () => {
   editor.pending = {}
   await refuses('Finish the active edit', {...request, face})
   editor.pending = null
+  Object.assign(records.get('cloth')?.instance.group ?? {}, {visible: false})
+  await refuses('unavailable', {...request, face})
+  solve()
   // A cancelled call or a busy editor during the source hash must not write.
   const {subtle} = globalThis.crypto,
     digest = subtle.digest.bind(subtle)
