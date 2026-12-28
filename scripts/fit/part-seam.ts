@@ -136,8 +136,11 @@ const lanes = {triangle: 3, uv: 2, xyz: 3},
       )
     )
   },
-  // A region's finish without its name.
-  finishOf = ({regions}: Packet, {region}: Piece): string => JSON.stringify({...regions[region], name: ''}),
+  // A region's finish without its name. Numbers count as float32, the precision a glTF round trip keeps.
+  finishOf = ({regions}: Packet, {region}: Piece): string =>
+    JSON.stringify({...regions[region], name: ''}, (_key, value: unknown) =>
+      typeof value === 'number' ? Math.fround(value) : value
+    ),
   judge = ({part, rest, whole}: Sides): Verdict => {
     if (whole === undefined) {
       return 'The seam stays: add the whole surface from before the split to smooth it.'
@@ -155,8 +158,13 @@ const lanes = {triangle: 3, uv: 2, xyz: 3},
     if (finishOf(kept, one) !== finishOf(added, two)) {
       return 'The finishes differ, so both parts are kept. Their seam stays, as documented.'
     }
-    const {name} = named.parse(before.regions[surface.region])
-    return {finish: {...kept.regions[one.region], name}, region: surface.region, surface}
+    const {name} = named.parse(before.regions[surface.region]),
+      // The whole's numbers were never rounded. A side repainted since the split keeps the remainder's.
+      from =
+        finishOf(before, surface) === finishOf(kept, one)
+          ? before.regions[surface.region]
+          : kept.regions[one.region]
+    return {finish: {...from, name}, region: surface.region, surface}
   },
   // The joined layer: its two parts are the remainder, then the rebuilt part snapped onto it.
   layerOf = (bytes: Bytes): Layer => {
