@@ -1,5 +1,5 @@
 import {Object3D} from 'three'
-import {PartReplacementError, replacementLayer} from '../clothing/project-parts.ts'
+import {PartReplacementError, replacementLayer, requireReplaceable} from '../clothing/project-parts.ts'
 import {CommandError} from './errors.js'
 import OutfitEdit from './outfit-edit.ts'
 import {commands} from './garment-import-protocol.js'
@@ -114,7 +114,7 @@ export default class OutfitMesh extends OutfitEdit {
     if (format !== 'garment.json') {
       throw new CommandError('Replace a worn layer only with a .garment.json.')
     }
-    OutfitMesh.#open(editor).mesh(replace)
+    OutfitMesh.#open(editor).#replacementTarget(replace)
     return {chunk, format, id: replace, region, version}
   }
 
@@ -147,7 +147,7 @@ export default class OutfitMesh extends OutfitEdit {
       return staged
     }
     const mesh = OutfitMesh.#open(editor),
-      previous = mesh.mesh(args.replace)
+      previous = mesh.#replacementTarget(args.replace)
     try {
       const wardrobe = mesh.#swapped(replacementLayer(previous, staged.added))
       return {receipt: {previous}, wardrobe}
@@ -249,7 +249,10 @@ export default class OutfitMesh extends OutfitEdit {
   public restore(args: Readonly<{id: string; version: string}>, live: unknown): void {
     this.check(live, args.version)
     const {state} = this,
-      proposal = this.#swapped(this.#restorable(args.id, args.version))
+      previous = this.#restorable(args.id, args.version)
+    this.#replacementTarget(args.id)
+    this.#requireReplaceable({items: [previous]}, args.id)
+    const proposal = this.#swapped(previous)
     this.commit(() => {
       state.wardrobe = proposal
       if (proposal.selected === args.id) {
@@ -257,6 +260,23 @@ export default class OutfitMesh extends OutfitEdit {
       }
     }, proposal)
     OutfitMesh.#release(this.context)
+  }
+
+  #requireReplaceable(wardrobe: unknown, id: string): void {
+    try {
+      requireReplaceable(wardrobe, id)
+    } catch (error) {
+      if (error instanceof PartReplacementError) {
+        throw new CommandError(error.message)
+      }
+      throw error
+    }
+  }
+
+  #replacementTarget(id: string): Layer {
+    const layer = this.mesh(id)
+    this.#requireReplaceable(this.state.wardrobe, id)
+    return layer
   }
 
   // Only a worn project mesh can be identified, selected, renamed or replaced.
