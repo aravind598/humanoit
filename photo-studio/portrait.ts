@@ -4,6 +4,7 @@ import {
   HemisphereLight,
   Mesh,
   MeshPhysicalMaterial,
+  MeshStandardMaterial,
   PassNode,
   PerspectiveCamera,
   RendererUtils,
@@ -36,6 +37,9 @@ const largest = 1536
 const half = 2
 const straight = 180
 const none = 0
+// The editor's exported lashes: their highlight as in src/portrait/head-material.js, and the share of
+// their colour kept, as these lamps cast no shadow on them and turn them pale grey.
+const lash = {name: 'Lashes', shine: 0.04, shade: 0.4}
 const upAxis = new Vector3(none, 1, none)
 
 function radians(degrees: number): number {
@@ -75,21 +79,46 @@ function isMesh(node: unknown): node is Mesh {
 }
 
 // Fitted hair keeps its own material, but these lamps turn its anisotropic highlight into white holes
-// and grey patches, so it is drawn with that highlight off. Returns what puts the originals back.
-function calmHair(scene: Readonly<Pick<Scene, 'traverse'>>): () => void {
+// and grey patches, so it is drawn with that highlight off.
+function calmHair(material: unknown): MeshPhysicalMaterial | undefined {
+  if (!(material instanceof MeshPhysicalMaterial) || material.anisotropy <= none) {
+    return undefined
+  }
+  const calm = material.clone()
+  calm.anisotropy = none
+  calm.specularIntensity = none
+  return calm
+}
+
+// A darker copy of the lashes with little highlight, physical so that the highlight can be turned down.
+function calmLashes(material: unknown): MeshPhysicalMaterial | undefined {
+  if (!(material instanceof MeshStandardMaterial) || material.name !== lash.name) {
+    return undefined
+  }
+  const calm = new MeshPhysicalMaterial()
+  if (material instanceof MeshPhysicalMaterial) {
+    calm.copy(material)
+  } else {
+    // Standard fields only: the physical copy reads fields that a standard material lacks.
+    Reflect.apply(Reflect.get(MeshStandardMaterial.prototype, 'copy'), calm, [material])
+  }
+  calm.specularIntensity = lash.shine
+  calm.color.multiplyScalar(lash.shade)
+  return calm
+}
+
+// Gives hair and lashes their calmer copies. Returns what puts the originals back.
+function calmStrands(scene: Readonly<Pick<Scene, 'traverse'>>): () => void {
   const undo: (() => void)[] = []
   scene.traverse((node: unknown) => {
-    if (
-      !isMesh(node) ||
-      !(node.material instanceof MeshPhysicalMaterial) ||
-      node.material.anisotropy <= none
-    ) {
+    if (!isMesh(node)) {
       return
     }
     const original = node.material
-    const calm = original.clone()
-    calm.anisotropy = none
-    calm.specularIntensity = none
+    const calm = calmLashes(original) ?? calmHair(original)
+    if (!calm) {
+      return
+    }
     node.material = calm
     undo.push(() => {
       node.material = original
@@ -104,7 +133,7 @@ function calmHair(scene: Readonly<Pick<Scene, 'traverse'>>): () => void {
 }
 
 interface Applied {
-  readonly restoreHair: () => void
+  readonly restoreStrands: () => void
   readonly shading: ReturnType<typeof shade>
   readonly classic: readonly DirectionalLight[]
   readonly lamps: ReturnType<typeof studioLamps>
@@ -162,10 +191,10 @@ class PortraitLook {
       beauty: smoothed,
       key: lamps[0]
     })
-    const restoreHair = calmHair(this.#scene)
+    const restoreStrands = calmStrands(this.#scene)
     this.#scene.remove(...classic)
     this.#scene.add(...lamps)
-    this.#applied = {restoreHair, shading, classic, lamps, pipeline, smoothed}
+    this.#applied = {restoreStrands, shading, classic, lamps, pipeline, smoothed}
     // Last, as the eyes read the lamps from the scene. A failure here is undone by `off`.
     this.#restoreSkin = dressSkin(this.#scene)
     this.#restoreEyes = dressEyes(this.#scene)
@@ -184,7 +213,7 @@ class PortraitLook {
     // Before the shading is released, which frees what each mesh's own material holds.
     this.#restoreSkin?.()
     this.#restoreSkin = undefined
-    applied.restoreHair()
+    applied.restoreStrands()
     applied.shading.release()
     for (const lamp of applied.lamps) {
       lamp.dispose()

@@ -136,10 +136,7 @@ class EyeShader {
   }
 
   public colour(): Node<'vec4'> {
-    const light = this.#light()
-    const line = this.#below.sub(0.25).div(0.12)
-    const meniscus = light.mul(exp(line.mul(line).negate()).mul(this.#between)).mul(0.08)
-    return vec4(this.#pigment().mul(light).add(this.#gloss()).add(meniscus), 1)
+    return vec4(this.#pigment().mul(this.#light()).add(this.#gloss()), 1)
   }
 
   #parallax(): Flat {

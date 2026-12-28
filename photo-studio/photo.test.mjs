@@ -775,8 +775,11 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   const lashes = new Mesh(new BoxGeometry(), new MeshStandardMaterial({transparent: true}))
   const surface = new MeshStandardMaterial({name: 'Character surface'}),
     body = new Mesh(new BoxGeometry(), surface)
-  scene.add(hair, lashes, body)
-  classic.push(hair, lashes, body)
+  const lashed = new MeshStandardMaterial({name: 'Lashes', color: 0x808080, transparent: true}),
+    fringe = new Mesh(new BoxGeometry(), lashed)
+  const colour = lashed.color.clone()
+  scene.add(hair, lashes, body, fringe)
+  classic.push(hair, lashes, body, fringe)
   const flags = () => [renderer.shadowMap.enabled, hair.castShadow, hair.receiveShadow, lashes.castShadow]
   const untouched = flags()
   const rebuilt = t.mock.method(lashes.material, 'dispose')
@@ -792,7 +795,11 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   assert.deepEqual(calls.splice(0), ['present', 'sample', 'resize'])
   look.on()
   look.on()
-  assert.equal(scene.children.length, 8)
+  assert.equal(scene.children.length, 9)
+  const dark = fringe.material
+  assert.ok(dark instanceof MeshPhysicalMaterial && dark.transparent && dark.name === 'Lashes')
+  assert.deepEqual([dark.specularIntensity, dark.color.r], [0.04, colour.r * 0.4])
+  const released = t.mock.method(dark, 'dispose')
   assert.ok(body.material !== surface)
   assert.deepEqual(flags(), [true, true, true, false])
   const lamp = scene.children.find(
@@ -803,7 +810,7 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   const dropped = t.mock.method(lamp.shadow, 'dispose')
   const calm = hair.material
   assert.ok(calm !== strands && calm.anisotropy === 0 && calm.specularIntensity === 0)
-  assert.equal(new Set([...classic, ...scene.children]).size, 11)
+  assert.equal(new Set([...classic, ...scene.children]).size, 12)
   const back = stand()
   assert.ok(camera.fov === 20 && back > 3.1 && back < 3.2)
   // The key keeps its direction from the lit target, and its shadow map covers what is framed.
@@ -818,6 +825,8 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   assert.deepEqual([calls, sizes, drawn], [[], [1024], 1])
   look.off()
   look.off()
+  assert.ok(fringe.material === lashed && lashed.color.equals(colour))
+  assert.equal(released.mock.callCount(), 1)
   assert.ok(hair.material === strands && strands.anisotropy === 1 && body.material === surface)
   assert.deepEqual(flags(), untouched)
   const counts = [freed, occlusion, dropped, rebuilt].map(
@@ -1040,7 +1049,7 @@ function most(
   /** @type {number} */ channel
 ) {
   const values = places.flatMap(place => Array.from(weights[place] ?? []))
-  return Math.max(0, ...values.filter((_, index) => index % 3 === channel))
+  return Math.max(0, ...values.filter((_, index) => index % 4 === channel))
 }
 
 await test('lips, lid lines and ears are found where they are, and nowhere else', () => {
@@ -1053,6 +1062,21 @@ await test('lips, lid lines and ears are found where they are, and nowhere else'
   const elsewhere = [most(weights, sides, 0), most(weights, under, 1), most(weights, mouth, 2)]
   assert.ok(Math.min(...found) > 0.9)
   assert.deepEqual(elsewhere, [0, 0, 0])
+  // The lower lids' margins are marked, and nothing on the mouth or ears.
+  assert.ok(most(weights, under, 3) > 0.9)
+  assert.deepEqual([most(weights, mouth, 3), most(weights, sides, 3)], [0, 0])
+  // The band is narrow: gone 2 mm from the margin, which lies 4 mm under the eyes' centres here.
+  /** @type {number[]} */
+  const marked = []
+  for (const [slot, mesh] of skin.entries()) {
+    const at = mesh.geometry.getAttribute('position')
+    for (let index = 0; index < at.count; index += 1) {
+      if ((weights[slot]?.[index * 4 + 3] ?? 0) > 0) {
+        marked.push(at.getY(index) - 1.6)
+      }
+    }
+  }
+  assert.ok(Math.max(...marked) - Math.min(...marked) < 0.0041)
 })
 
 await test('an area that is not clearly there is left alone', () => {
