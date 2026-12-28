@@ -1,4 +1,4 @@
-import {freeSlot, mayUse, moveTarget, popupTarget, timingLine} from '../../desktop/rules.ts'
+import {freeSlot, partitionFor, mayUse, moveTarget, popupTarget, timingLine} from '../../desktop/rules.ts'
 import assert from 'node:assert/strict'
 import {fabricGLSL} from '../../src/studio/fabric.js'
 import {footSkinGLSL} from '../../src/extremities/foot-skin.js'
@@ -49,4 +49,12 @@ await test('a new copy takes the lowest free number', () => {
 await test('the skin shader still has the function the timing looks for', () => {
   assert.match(footSkinGLSL, /void footSkin\(/u)
   assert.ok(fabricGLSL.includes('footSkin(tissue,p,paint.specular,footRecess);'))
+})
+
+await test('a memory-only copy never gets a partition that is written to disk', () => {
+  for (const copy of [1, 2]) {
+    assert.match(String(partitionFor(copy, true, 5)), /^memory-/u)
+  }
+  assert.equal(partitionFor(1, false, 5), null)
+  assert.equal(partitionFor(2, false, 5), 'persist:copy-2')
 })
