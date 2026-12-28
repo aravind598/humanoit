@@ -8,6 +8,7 @@ import {readPattern} from './pattern.js'
 import {CommandError} from './errors.js'
 import OutfitMesh from './outfit-mesh.ts'
 import {studioTint} from '../studio/base-layer.js'
+import {bindDecoration,unbindDecoration} from '../clothing/surface-review.ts'
 
 const presets=garmentPresets.map(({id,type,name})=>({id,type,name}))
 const versions=new WeakMap()
@@ -109,13 +110,18 @@ class Outfit extends OutfitMesh {
    */
   #validator
 
+  /** @readonly @type {Readonly<{aborted: boolean}>} */
+  #grant
+
   /**
    * @param {ConstructorParameters<typeof OutfitMesh>[0]} ctx - Native editor after access checks.
    * @param {typeof validate} validator - Checks declared below this class.
+   * @param {Readonly<{aborted: boolean}>} grant - Aborts when editor control ends.
    */
-  constructor(ctx, validator) {
+  constructor(ctx, validator, grant) {
     super(ctx)
     this.#validator = validator
+    this.#grant = grant
   }
 
   /**
@@ -145,6 +151,13 @@ class Outfit extends OutfitMesh {
           this.mesh(args.id)
         }
         return this.#adjust(args)
+      },
+      humanoit_attach_decoration: async args => {
+        // Detach commits before this first await, so Undo can still credit it.
+        await this.#attach(args)
+        /** @type {object} */
+        const reply = outfit(this.context)
+        return reply
       },
       humanoit_digest_outfit: async () => {
         const reply = await this.digest(versionOf(this.context))
@@ -178,6 +191,19 @@ class Outfit extends OutfitMesh {
         return Object.assign(receipt, {version: receipt.version ?? String(versionOf(this.context))})
       },
       humanoit_wear_garment: args => this.#wear(args)
+    }
+  }
+
+  /** @param {Inputs['humanoit_attach_decoration']} args - Version, object and exactly one of face or detach. */
+  async #attach({id, version, face, detach}) {
+    if (Boolean(face) === Boolean(detach)) {
+      throw new CommandError('Send either face or detach.')
+    }
+    const command = {child: id, expected: version, grant: this.#grant, version: () => String(versionOf(this.context))}
+    if (face) {
+      await bindDecoration(this.context, {...command, face})
+    } else {
+      unbindDecoration(this.context, command)
     }
   }
 
@@ -288,8 +314,10 @@ function validate(item,{region,shader,changes,index,visible,baseCoverage},count)
  * @param {ConstructorParameters<typeof OutfitMesh>[0]} ctx - Native editor after access checks.
  * @param {Name} name - Registered command.
  * @param {Inputs[Name]} args - Arguments validated by editor.js.
+ * @param {Readonly<{signal: Readonly<Pick<AbortSignal, 'aborted'>>,
+ *   transfer?: Readonly<Pick<AbortSignal, 'aborted'>>}>} options - Command lifetimes.
  * @returns {object} The dispatcher validates the result before returning it to the client.
  */
-export function run(ctx,name,args){
-  return new Outfit(ctx, validate).dispatch(name, args)
+export function run(ctx,name,args,{signal,transfer=signal}){
+  return new Outfit(ctx, validate, transfer).dispatch(name, args)
 }

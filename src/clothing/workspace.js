@@ -808,7 +808,7 @@ export function clothingWorkspace(ctx){
       }
     }catch(e){ctx.error(e)}
   }
-  const ui={attach,clear,sync,prepareCard:library.connect,instances,previewSurface,ribbonHeight,committed,animateGrip,
+  const ui={liveSurface:surfaces.live,attach,clear,sync,prepareCard:library.connect,instances,previewSurface,ribbonHeight,committed,animateGrip,
     bakeDrape:()=>bakeDrape(),bakeGarment:bakeDrape,
     hasDraft:tests.hasDraft,confirmReplace:tests.confirmReplace,clearTests:tests.clearTests,
     damageStatus:tests.damageStatus,bakeDamage:tests.bakeDamage,restoreIntact:tests.restoreIntact,

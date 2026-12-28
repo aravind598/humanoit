@@ -14,6 +14,8 @@ interface Hold {
   readonly previewing: () => boolean
   readonly unavailable: (id: unknown) => boolean
   readonly clear: () => void
+  // Layers of the last ordinary solve, for an assistant attachment review.
+  readonly live: (ids: readonly string[]) => Readonly<{frame: unknown; layers: unknown[]}> | undefined
 }
 
 const linked = (item: unknown): boolean => isFields(item) && Object.hasOwn(item, 'surfaceAttachment')
@@ -99,6 +101,10 @@ function track(): Tracked {
   }
 }
 
+type Solved = Readonly<{records: Records; frame: unknown}> | undefined
+const viewOf = (solved: Solved, ids: readonly string[]): ReturnType<Hold['live']> =>
+  solved && {frame: solved.frame, layers: ids.map(id => solved.records.get(id))}
+
 /**
  * Hold explicit child IDs until their final live surface pose is available. An unresolved child
  * must neither display its joint pose nor become a collider for the layer it follows. The authored
@@ -108,7 +114,8 @@ function track(): Tracked {
  */
 function surfaceHold(editor: unknown): Hold {
   let temporary = false,
-    cached = false
+    cached = false,
+    solved: Solved
   const {begin: hold, mark, withhold, restored, ids} = track(),
     poses = surfaceSolve(editor),
     begin: Hold['begin'] = (items, records) => {
@@ -128,6 +135,7 @@ function surfaceHold(editor: unknown): Hold {
     connect: poses.connect,
     finish: (records, frame): void => {
       if (!temporary && !cached) {
+        solved = {records, frame}
         poses.finish(records, frame)
       }
     },
@@ -150,7 +158,8 @@ function surfaceHold(editor: unknown): Hold {
       cached = false
       ids.clear()
       poses.clear()
-    }
+    },
+    live: (layers): ReturnType<Hold['live']> => viewOf(temporary || cached ? undefined : solved, layers)
   }
 }
 
