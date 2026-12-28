@@ -8,6 +8,7 @@ import {
 } from '../../src/conform/spatial-quality.js'
 import {MeshBVH} from 'three-mesh-bvh'
 import assert from 'node:assert/strict'
+import {componentFindings} from '../../src/automation/quality-protocol.js'
 import {diagnose} from '../../src/conform/diagnostics.js'
 import fixture from '../fixtures/spatial-quality.json' with {type: 'json'}
 import {inspectFigure} from '../../src/automation/inspect-figure.js'
@@ -386,7 +387,7 @@ const bounds = {
   ]
 assert.ok(verified.length)
 
-// Caller-supplied limits, one per case, scripted in component-findings.json. GLB runs are in inspect-animation.test.mjs.
+// Caller limits, one per case in component-findings.json. The GLB command is in inspect-animation.test.mjs.
 {
   const {limits: scripted} = samples,
     asked = z.object({checks: z.array(z.unknown())}),
@@ -416,6 +417,7 @@ assert.ok(verified.length)
       }
       return mesh
     },
+    checked = z.tuple([z.object({code: z.string(), exceeded: z.boolean().nullable(), observed: z.number().nullable()})]),
     entries = z.looseObject({
       against: z.string().optional(),
       check: z.unknown(),
@@ -437,25 +439,64 @@ assert.ok(verified.length)
         {body: {}, stage: {figure: {group}}},
         Object.freeze({against, audit: wanted, id: 'figure/0', limits, zone})
       )
+    },
+    units = new Map(Object.entries(scripted.units)),
+    /** @type {Set<string>} - Each code with the state `componentFindings` gave it. */
+    kinds = new Set(),
+    /** @type {(report: unknown, check: unknown, name: string) => void} - Found, unknown or clear. */
+    reported = (report, check, name) => {
+      const [{code, exceeded, observed}] = checked.parse([check]),
+        {components, findings} = componentFindings([{report}]),
+        missing = JSON.stringify(components.map(entry => 'unknown' in entry && entry.unknown)),
+        state = [findings.some(finding => finding.code === code), missing.includes(`"${code}"`)]
+      assert.deepEqual(state, [exceeded === true, observed === null], name)
+      for (const {unit} of findings.filter(finding => finding.code === code)) {
+        assert.equal(unit, units.get(code), name)
+      }
+      kinds.add(`${code} ${state.join(' ')}`)
     }
 
   for (const entry of scripted.cases) {
     const sent = JSON.stringify(entry),
       {check, limits, name} = entries.parse(entry),
-      [{audit: found}] = audited.parse(inspect(entry, limits)).rows
+      shown = inspect(entry, limits),
+      [{audit: found}] = audited.parse(shown).rows
     assert.deepEqual(rounded(found.limits.checks), [check], name)
+    reported(shown, check, name)
     assert.equal(JSON.stringify(entry), sent, name)
   }
 
   // No survey can be synthesised, so the anatomy reader is supplied to the diagnosis directly.
   {
     const [bare, past] = scripted.cases,
-      [row] = z.object({rows: z.tuple([z.looseObject({})])}).parse(inspect(bare, {}, false)).rows,
+      plainReport = z.looseObject({rows: z.tuple([z.looseObject({})])}).parse(inspect(bare, {}, false)),
+      [row] = plainReport.rows,
       surface = {index: scripted.faces, world: new Float32Array(scripted.points)}
     for (const {check, limits, name, ratio} of scripted.bodies) {
       const anatomy = () => Object.assign(scripted.anatomy, {waistHipRatio: ratio}),
-        result = diagnose('editor', row, Object.assign(surface, {anatomy}), {limits}, [])
+        result = diagnose('editor', row, Object.assign(surface, {anatomy}), {limits}, []),
+        swapped = Object.assign(globalThis.structuredClone(row), {audit: result})
       assert.deepEqual(rounded(audit.parse(result).limits.checks), [check], name)
+      reported(Object.assign(globalThis.structuredClone(plainReport), {rows: [swapped]}), check, name)
+    }
+    assert.equal(kinds.size, scripted.states, [...kinds].join(', '))
+
+    // A report from outside can ask for a limit and give no verdict. Both ways read as unknown.
+    {
+      const {limits} = entries.parse(past),
+        verdictless = z.looseObject({
+          rows: z.tuple([z.looseObject({audit: z.looseObject({limits: z.looseObject({})})})])
+        })
+      for (const checks of [[], [{code: 'attachment', exceeded: null, limit: 1, observed: 0}]]) {
+        const report = verdictless.parse(inspect(past, limits)),
+          [{audit: held}] = report.rows
+        Object.assign(held.limits, {checks})
+        const {components} = componentFindings([{report}])
+        assert.ok(
+          components.some(entry => 'unknown' in entry && entry.unknown.includes('attachment')),
+          JSON.stringify(checks)
+        )
+      }
     }
 
     // A neighbor over the vertex cap is not read, although its rig would give a distance.
@@ -468,18 +509,25 @@ assert.ok(verified.length)
       assert.deepEqual(rounded(audit.parse(result).limits.checks), [check])
     }
 
-    // Without limits the report is unchanged.
+    // Without limits the report is unchanged. With them, findings carry the limit.
     {
       const {limits} = entries.parse(past),
         held = z.object({audit: z.custom()}),
+        limited = inspect(past, limits),
         plain = JSON.stringify(inspect(past)),
         stripped = inspect(past, limits),
         {
           rows: [kept]
-        } = z.object({rows: z.tuple([held])}).parse(stripped)
+        } = z.object({rows: z.tuple([held])}).parse(stripped),
+        {components, findings} = componentFindings([{report: limited}]),
+        summary = [
+          findings.map(found => [found.observed, found.limit, found.unit, found.joints]),
+          components.map(entry => 'scope' in entry && entry.scope)
+        ]
       Reflect.deleteProperty(new Object(kept.audit), 'limits')
       assert.ok(!plain.includes('"limits"'))
       assert.equal(JSON.stringify(stripped), plain)
+      assert.deepEqual(summary, [[scripted.finding], [Object.assign(scripted.scope, {limits})]])
     }
   }
 }

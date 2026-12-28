@@ -4,8 +4,12 @@ import {inspectGLB} from '../inspect-glb.mjs'
 import {z} from 'zod'
 
 interface StaticPart {
+  /** Source material maps a packet cannot carry. */
+  readonly omitted?: readonly string[]
   readonly positions: Float32Array
   readonly triangles: Uint32Array
+  readonly texture?: Readonly<{bytes: Uint8Array; mime: string}>
+  /** Raw glTF UV0. With a texture: transformed, and V runs bottom-up as native garment maps sample it. */
   readonly uv?: Float32Array
   readonly reflected: boolean
   readonly material: Readonly<{
@@ -20,8 +24,19 @@ interface Declared {
   readonly indices?: number | undefined
   readonly material: StaticPart['material']
   readonly nodeIndex: number
+  readonly omitted: readonly string[]
+  readonly paint?: Paint | undefined
   readonly position: number
   readonly uv?: number | undefined
+}
+
+interface Paint {
+  readonly mime: string
+  readonly offset: readonly [number, number]
+  readonly scale: readonly [number, number]
+  readonly view: Readonly<{byteLength: number; byteOffset: number}>
+  /** Sampler wrap modes of U and V. */
+  readonly wrap: readonly [number, number]
 }
 
 interface Split {
@@ -41,13 +56,17 @@ const absent = z.never().optional(),
   array = z.array(z.unknown()),
   bottomRow = z.tuple([affine, affine, affine, z.literal(1, 'The node transform is not affine.')]),
   // Bytes match the inspector. Vertices and corners (80,000 triangles) match the native project mesh budget.
-  // An indented mask of 80,000 faces fits in maskBytes.
+  // An indented mask of 80,000 faces fits in maskBytes. The native renderer draws maps up to 512 px per side and
+  // drops data URIs over 1,500,000 characters, which textureBytes of base64 just fits.
   budget = {
     bytes: 134_217_728,
     corners: 240_000,
     flatness: 1e-12,
+    halfTexel: 0.5,
     keyLength: 64,
     maskBytes: 2e6,
+    textureBytes: 1_124_982,
+    texturePixels: 512,
     vertices: 40_000
   },
   /**
@@ -61,7 +80,18 @@ const absent = z.never().optional(),
     }
     return numbers
   },
-  codes = {byte: 5121, float: 5126, int: 5125, short: 5123, triangles: 4},
+  codes = {
+    byte: 5121,
+    clamp: 33_071,
+    float: 5126,
+    int: 5125,
+    linear: 9729,
+    mirror: 33_648,
+    pngStart: 0x89,
+    repeat: 10_497,
+    short: 5123,
+    triangles: 4
+  },
   coordinateFormat = z.union([
     z.object({componentType: z.literal(codes.float), normalized: z.literal(false).optional()}),
     z.object({componentType: z.literal([codes.byte, codes.short]), normalized: z.literal(true)})
@@ -72,7 +102,17 @@ const absent = z.never().optional(),
     normalized: z.literal(false).optional(),
     sparse: absent
   }),
-  document = z.object({accessors: array, materials: array.default([]), meshes: array, nodes: array}),
+  document = z.object({
+    accessors: array,
+    extensionsUsed: array.default([]),
+    bufferViews: array.default([]),
+    images: array.default([]),
+    materials: array.default([]),
+    meshes: array,
+    nodes: array,
+    samplers: array.default([]),
+    textures: array.default([])
+  }),
   fraction = z.number().min(0).max(1),
   glb = z
     .instanceof(Uint8Array)
@@ -83,24 +123,69 @@ const absent = z.never().optional(),
     count: z.int().positive().max(budget.corners),
     type: z.literal('SCALAR')
   }),
+  side = z.int().positive().max(budget.texturePixels, 'Resize the texture to 512 px or less per side.'),
+  // The last bytes of a whole file: PNG's IEND chunk and JPEG's end marker.
+  endings = {jpeg: '255,217', png: '73,69,78,68,174,66,96,130'},
+  // The inspector reads these from the PNG or JPEG header, and reports null for anything else.
+  listed = z.object({
+    material: z
+      .object({
+        maps: z.object({
+          baseColorTexture: z.unknown().optional()
+        })
+      })
+      .optional(),
+    partId: z.string().nullable()
+  }),
+  bufferView = z.object({byteLength: z.int().positive(), byteOffset: index.default(0)}),
+  image = z.object({
+    bufferView: index,
+    mimeType: z.enum(['image/png', 'image/jpeg'], 'Use an embedded PNG or JPEG texture.')
+  }),
+  wrapMode = z.literal([codes.clamp, codes.mirror, codes.repeat]).default(codes.repeat),
+  sampler = z.object({
+    magFilter: z.literal(codes.linear, 'Only linear magnification is supported.').optional(),
+    wrapS: wrapMode,
+    wrapT: wrapMode
+  }),
+  texture = z.object({extensions: absent, sampler: index.optional(), source: index}),
+  pair = z.tuple([z.number(), z.number()]),
+  textureInfo = z.object({
+    extensions: z
+      .strictObject({
+        KHR_texture_transform: z
+          .object({
+            offset: pair.default([0, 0]),
+            // Rotation is out of scope, so only an unrotated transform is accepted.
+            rotation: z.literal(0, 'Texture rotation is not supported.').optional(),
+            scale: pair.default([1, 1]),
+            texCoord: index.optional()
+          })
+          .optional()
+      })
+      .prefault({}),
+    index,
+    texCoord: index.default(0)
+  }),
   key = z.object({id: z.string().max(budget.keyLength), partId: z.string().regex(/^p[\da-f]{16}-\d+$/u)}),
   lanes = {row: 4, triangle: 3, uv: 2, xyz: 3},
-  listed = z.object({partId: z.string().nullable()}),
   // Elements stay unknown: a per-element schema would report every bad one.
   mask = z.strictObject({faces: array, id: z.string()}),
   material = z.object({
     alphaMode: z.literal('OPAQUE').optional(),
+    // Not glTF here. The inspector would take the image size from it instead of the copied image's.
+    baseColorTexture: absent,
     emissiveFactor: z.tuple([z.literal(0), z.literal(0), z.literal(0)]).optional(),
-    emissiveTexture: absent,
+    emissiveTexture: z.unknown().optional(),
     extensions: absent,
-    normalTexture: absent,
-    occlusionTexture: absent,
+    normalTexture: z.unknown().optional(),
+    occlusionTexture: z.unknown().optional(),
     pbrMetallicRoughness: z
       .object({
         baseColorFactor: z.tuple([fraction, fraction, fraction, fraction]).default([1, 1, 1, 1]),
-        baseColorTexture: absent,
+        baseColorTexture: textureInfo.optional(),
         metallicFactor: fraction.default(1),
-        metallicRoughnessTexture: absent,
+        metallicRoughnessTexture: z.unknown().optional(),
         roughnessFactor: fraction.default(1)
       })
       .prefault({})
@@ -171,6 +256,53 @@ const absent = z.never().optional(),
     return triangles
   },
   /**
+   * @param {unknown} raw - Untrusted GLB JSON.
+   * @param {unknown} binding - Parsed base color texture reference.
+   * @returns {Paint} Where the image lies and how it is sampled.
+   */
+  readPaint = (raw: unknown, binding: unknown): Paint => {
+    const {bufferViews, extensionsUsed, images, samplers, textures} = document.parse(raw),
+      {extensions, index: slot, texCoord} = textureInfo.parse(binding),
+      moved = extensions.KHR_texture_transform,
+      {offset = [0, 0], scale = [1, 1], texCoord: override = texCoord} = moved ?? {},
+      {sampler: chosen, source} = texture.parse(textures[slot]),
+      {bufferView: view, mimeType: mime} = image.parse(images[source]),
+      {wrapS, wrapT} = sampler.parse(typeof chosen === 'number' ? samplers[chosen] : {})
+    // Viewers ignore an undeclared extension, so applying it would shift the texture against them.
+    if (moved && !extensionsUsed.includes('KHR_texture_transform')) {
+      throw new Error('Declare KHR_texture_transform in extensionsUsed.')
+    }
+    if (override !== 0) {
+      throw new Error('Only texture coordinate set 0 is supported.')
+    }
+    return {mime, offset, scale, view: bufferView.parse(bufferViews[view]), wrap: [wrapS, wrapT]}
+  },
+  /**
+   * Apply the texture transform, then turn V bottom-up. A clamped or mirrored axis samples like the native
+   * repeat wrap only at least half a texel inside the image, at full resolution. Smaller mipmaps can still bleed.
+   * @param {unknown} source - Decoded source coordinates.
+   * @param {Paint} paint - Transform and wrap modes.
+   * @param {unknown} pixels - Image width and height as the inspector read them.
+   * @returns {Float32Array} Native map coordinates.
+   */
+  placeUvs = (source: unknown, {offset, scale, wrap}: Paint, pixels: unknown): Float32Array => {
+    const size = z.tuple([side, side], 'Use an embedded PNG or JPEG texture.').parse(pixels)
+    return checkFinite(
+      z
+        .instanceof(Float32Array)
+        .parse(source)
+        .map((value, at) => {
+          const axis = at % lanes.uv,
+            moved = value * Number(scale.at(axis)) + Number(offset.at(axis)),
+            margin = budget.halfTexel / Number(size.at(axis))
+          if (wrap[axis] !== codes.repeat && (moved < margin || moved > 1 - margin)) {
+            throw new Error('Clamped or mirrored texture coordinates reach the image edge.')
+          }
+          return axis === 0 ? moved : 1 - moved
+        })
+    )
+  },
+  /**
    * Check the addressed instance from its JSON declarations alone, before anything is decoded.
    * @param {unknown} raw - Untrusted GLB JSON.
    * @param {string} id - Inspector component address.
@@ -184,12 +316,20 @@ const absent = z.never().optional(),
       {POSITION: position, TEXCOORD_0: uv} = attributes,
       {count} = points.parse(accessors[position]),
       drawn = typeof indices === 'number' ? indexed.parse(accessors[indices]).count : count,
-      paint = typeof slot === 'number' ? materials[slot] : {},
+      {emissiveTexture, normalTexture, occlusionTexture, pbrMetallicRoughness} = material.parse(
+        typeof slot === 'number' ? materials[slot] : {}
+      ),
       {
         baseColorFactor: [red, green, blue],
+        baseColorTexture: binding,
         metallicFactor: metalness,
+        metallicRoughnessTexture,
         roughnessFactor: roughness
-      } = material.parse(paint).pbrMetallicRoughness
+      } = pbrMetallicRoughness,
+      maps = {emissiveTexture, metallicRoughnessTexture, normalTexture, occlusionTexture}
+    if (binding && typeof uv !== 'number') {
+      throw new Error('A textured part needs TEXCOORD_0.')
+    }
     if (typeof uv === 'number' && coordinates.parse(accessors[uv]).count !== count) {
       throw new Error('The UV count differs from the vertex count.')
     }
@@ -201,9 +341,39 @@ const absent = z.never().optional(),
       indices,
       material: {color: [red, green, blue], metalness, roughness},
       nodeIndex,
+      omitted: Object.keys(maps).filter(name => Reflect.get(maps, name) !== undefined),
+      paint: binding && readPaint(raw, binding),
       position,
       uv
     }
+  },
+  /**
+   * @param {Paint} paint - Declared image and its bytes.
+   * @param {unknown} source - Whole GLB.
+   * @param {number} start - Offset of its binary chunk.
+   * @returns {{bytes: Uint8Array, mime: string}} A copy of the selected image only.
+   */
+  readImage = ({mime, view}: Paint, source: unknown, start: number): {bytes: Uint8Array; mime: string} => {
+    if (view.byteLength > budget.textureBytes) {
+      throw new Error('Use a texture file up to 1.1 MB.')
+    }
+    const from = start + view.byteOffset,
+      // A plain copy: the command line reads a Buffer, whose slice shares memory and prints as text.
+      bytes = new Uint8Array(
+        z
+          .instanceof(Uint8Array)
+          .parse(source)
+          .subarray(from, from + view.byteLength)
+      )
+    if ((bytes[0] === codes.pngStart) !== (mime === 'image/png')) {
+      throw new Error('The texture does not match its declared image type.')
+    }
+    // Without decoding: a truncated file has lost its end. Exporters pad with up to three zeros.
+    const written = String(bytes).replace(/(?:,0){1,3}$/u, '')
+    if (!written.endsWith(mime === 'image/png' ? endings.png : endings.jpeg)) {
+      throw new Error('The texture image is truncated.')
+    }
+    return {bytes, mime}
   },
   /**
    * @param {Declared} part - Validated declarations.
@@ -217,6 +387,7 @@ const absent = z.never().optional(),
     const frame = placeFrame(transform),
       surface = {
         material: part.material,
+        ...(part.omitted.length > 0 && {omitted: part.omitted}),
         positions: placePositions(values(part.position, lanes.xyz), frame),
         reflected: frame.determinant() < 0,
         triangles: readCorners(part, values)
@@ -231,7 +402,7 @@ const absent = z.never().optional(),
    * Vertex order, face order and winding stay as in the source, so a reflected consumer must flip winding.
    * @param {unknown} bytes - Operator-supplied binary GLB, never modified.
    * @param {unknown} input - Native inspection row containing both identifiers.
-   * @returns {StaticPart} Fresh arrays, raw glTF UV0 and linear material factors.
+   * @returns {StaticPart} Fresh arrays, UV0 as described on StaticPart and linear material factors.
    */
   readStaticPart = (bytes: unknown, input: unknown): StaticPart => {
     const file = glb.parse(bytes),
@@ -239,11 +410,16 @@ const absent = z.never().optional(),
       parsed = glbScene(file),
       part = readDeclared(parsed.raw, given.id),
       // The paired part ID binds the component address to these exact bytes.
-      [selected] = page.parse(inspectGLB(file, {id: given.id})).rows.map(row => row.partId)
-    if (selected !== given.partId) {
+      selected = page.parse(inspectGLB(file, {id: given.id})).rows.at(0)
+    if (selected?.partId !== given.partId) {
       throw new Error('Unknown or stale selection. Inspect the original GLB again.')
     }
-    return readDecoded(part, {transform: parsed.matrix(part.nodeIndex), values: parsed.values})
+    const surface = readDecoded(part, {transform: parsed.matrix(part.nodeIndex), values: parsed.values})
+    if (!part.paint) {
+      return surface
+    }
+    const uv = placeUvs(surface.uv, part.paint, selected.material?.maps.baseColorTexture)
+    return Object.assign(surface, {texture: readImage(part.paint, file, parsed.offset), uv})
   },
   /**
    * Divide a part's triangles between the faces a reviewed mask lists and all others.

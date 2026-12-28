@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {findIslands} from '../../scripts/fit/part-islands.ts'
 import {proposeFaces} from '../../scripts/fit/part-rule.ts'
 import {inspectGLB} from '../../scripts/inspect-glb.mjs'
+import {linearPng} from '../../src/platform/linear-png.js'
 import {writeGlb} from '../../src/rig/sparse.js'
 import {z} from 'zod'
 
@@ -74,8 +75,8 @@ const corners = Object.values({first: 0, second: 2, third: 1}),
     scene: 0,
     scenes: [{nodes: Object.values({first: 0, second: 2})}]
   },
-  /** @type {(edits?: Readonly<Record<string, unknown>>) => Uint8Array<ArrayBuffer>} */
-  writeTriangles = (edits = {}) => {
+  /** @type {(edits?: Readonly<Record<string, unknown>>, image?: Readonly<Iterable<number>>) => Uint8Array<ArrayBuffer>} */
+  writeTriangles = (edits = {}, image = new Uint8Array()) => {
     const json = z.instanceof(Object).parse(globalThis.structuredClone(wholeScene))
     for (const [path, value] of Object.entries(edits)) {
       const keys = path.split('.'),
@@ -86,7 +87,7 @@ const corners = Object.values({first: 0, second: 2, third: 1}),
       }
       Reflect.set(target, last, value)
     }
-    return writeGlb(json, vertexStream)
+    return writeGlb(json, new Uint8Array([...vertexStream, ...image]))
   }
 
 // Read world metres in source order and report a mirrored instance.
@@ -161,14 +162,10 @@ const corners = Object.values({first: 0, second: 2, third: 1}),
     'accessors.0.sparse': {},
     'materials.0.alphaMode': 'BLEND',
     'materials.0.emissiveFactor': [levels.whole, levels.none, levels.none],
-    'materials.0.emissiveTexture': {},
     'materials.0.extensions': {},
-    'materials.0.normalTexture': {},
-    'materials.0.occlusionTexture': {},
     'materials.0.pbrMetallicRoughness.baseColorFactor': [shift.atY, levels.none, levels.none, levels.whole],
     'materials.0.pbrMetallicRoughness.baseColorTexture': {},
     'materials.0.pbrMetallicRoughness.metallicFactor': 2,
-    'materials.0.pbrMetallicRoughness.metallicRoughnessTexture': {},
     'materials.0.pbrMetallicRoughness.roughnessFactor': -1,
     'meshes.0.extensions': {},
     [`${primitive}.attributes.COLOR_0`]: 0,
@@ -233,7 +230,6 @@ const corners = Object.values({first: 0, second: 2, third: 1}),
       {edits: {'accessors.1.bufferView': 2, [uvAttribute]: 1}, reason: /Non-finite/u},
       {edits: {animations: [{}]}, reason: /received null/u},
       {edits: {extensionsUsed: ['KHR_example']}, reason: /received null/u},
-      {edits: {images: [{}]}, reason: /received null/u},
       {
         edits: {'meshes.0.primitives': [{attributes: {POSITION: 0}}, {attributes: {POSITION: 0}, mode: 1}]},
         reason: /received null/u
@@ -319,6 +315,126 @@ const corners = Object.values({first: 0, second: 2, third: 1}),
     start = Date.now()
   assert.equal(findIslands(chain).length, levels.whole)
   assert.ok(Date.now() - start < budget)
+}
+
+// Carry one embedded base color texture with native map coordinates, and refuse what would move or lose it.
+{
+  const clamp = 33_071,
+    mirrorRepeat = 33_648,
+    nearest = 9728,
+    // Every fixture UV sits at least half a texel inside a 4 by 2 image.
+    png = linearPng(Uint8Array.from('01234567', Number), 4, 2),
+    // A JPEG frame, scan and end without pixel data: the reader checks structure and leaves decoding to the editor.
+    jpeg = Uint8Array.from('255,216,255,192,0,11,8,0,2,0,4,1,1,17,0,255,218,0,2,255,217'.split(','), Number),
+    limits = {bytes: 1_124_982, pixels: 512},
+    // V runs bottom-up: 1 minus the source value.
+    flipped = [0.125, 0.75, 0.375, 0.5, 0.625, 0.25],
+    paint = `materials.0.pbrMetallicRoughness.baseColorTexture`,
+    /** @type {(image?: Readonly<Iterable<number>> & Readonly<{length: number}>, edits?: Readonly<Record<string, unknown>>) => Readonly<Uint8Array>} */
+    textured = (image = png, edits = {}) =>
+      writeTriangles(
+        {
+          'bufferViews.5': {buffer: 0, byteLength: image.length, byteOffset: vertexStream.byteLength},
+          'buffers.0.byteLength': vertexStream.byteLength + image.length,
+          images: [{bufferView: 5, mimeType: 'image/png'}],
+          'materials.0': {pbrMetallicRoughness: {...paintFactors, baseColorTexture: {index: 0}}},
+          'meshes.0.primitives.0': {attributes: {POSITION: 0, TEXCOORD_0: 1}, material: 0},
+          samplers: [{}],
+          textures: [{sampler: 0, source: 0}],
+          ...edits
+        },
+        image
+      ),
+    /** @type {(bytes: unknown, id?: string) => import('../../scripts/fit/part-source.ts').StaticPart} */
+    read = (bytes, id = plain) => readStaticPart(bytes, selectRow(bytes, id)),
+    original = textured(),
+    bytes = new Uint8Array(original),
+    surface = read(original),
+    moved = read(
+      textured(png, {
+        extensionsRequired: ['KHR_texture_transform'],
+        extensionsUsed: ['KHR_texture_transform'],
+        [`${paint}.extensions`]: {KHR_texture_transform: {offset: [0.25, 0], scale: [0.5, 0.5]}}
+      })
+    )
+  assert.deepEqual(surface.texture, {bytes: png, mime: 'image/png'}, 'only the image, unchanged')
+  assert.deepEqual(surface.uv, new Float32Array(flipped), 'flipped coordinates')
+  assert.ok(!('omitted' in surface))
+  assert.deepEqual(original, bytes, 'the source bytes stay unchanged')
+  assert.deepEqual(moved.uv, new Float32Array([0.3125, 0.875, 0.4375, 0.75, 0.5625, 0.625]), 'transformed')
+  assert.deepEqual(read(original, mirrored).uv, surface.uv, 'mirroring turns faces, not coordinates')
+  assert.ok(read(original, mirrored).reflected)
+  for (const wrap of [clamp, mirrorRepeat]) {
+    const inside = textured(png, {samplers: [{wrapS: wrap, wrapT: wrap}]})
+    assert.deepEqual(read(inside).uv, surface.uv, 'inside the edges')
+  }
+  assert.equal(read(textured(jpeg, {'images.0.mimeType': 'image/jpeg'})).texture?.mime, 'image/jpeg', 'JPEG')
+  assert.equal(
+    read(textured(linearPng(new Uint8Array(limits.pixels), limits.pixels, 1))).texture?.mime,
+    'image/png'
+  )
+  /** @type {(size: number) => Uint8Array} */
+  const padded = size =>
+    new Uint8Array([...png.slice(0, -12), ...new Uint8Array(size - png.length), ...png.slice(-12)])
+  assert.equal(read(textured(padded(limits.bytes))).texture?.bytes.length, limits.bytes, 'largest file')
+
+  for (const [mimeType, file] of Object.entries({'image/jpeg': jpeg, 'image/png': png})) {
+    const exported = textured(new Uint8Array([...file, 0, 0, 0]), {'images.0.mimeType': mimeType})
+    assert.equal(read(exported).texture?.mime, mimeType, 'padded as three.js exports it')
+  }
+
+  // Images elsewhere in the file leave an untextured part, and its identity, alone.
+  const neighbor = textured(png, {
+    'meshes.0.primitives': [{attributes: {POSITION: 0, TEXCOORD_0: 1}}, {attributes: {POSITION: 0}, mode: 1}]
+  })
+  assert.throws(() => read(neighbor), /received null/u, 'a line neighbor still blocks the file')
+  const bare = textured(png, {'meshes.0.primitives.0': {attributes: {POSITION: 0, TEXCOORD_0: 1}}})
+  assert.deepEqual(read(bare).uv, new Float32Array(uvs), 'raw coordinates without a texture')
+  assert.ok(!('texture' in read(bare)))
+
+  // Maps a packet cannot carry are named, and their images are never read.
+  const maps = ['emissiveTexture', 'metallicRoughnessTexture', 'normalTexture', 'occlusionTexture'],
+    extra = textured(png, {
+      'materials.0.emissiveTexture': {index: 0},
+      'materials.0.normalTexture': {index: 0},
+      'materials.0.occlusionTexture': {index: 0},
+      'materials.0.pbrMetallicRoughness.metallicRoughnessTexture': {index: 0}
+    })
+  assert.deepEqual(read(extra).omitted, maps)
+
+  const transform = `${paint}.extensions`,
+    declared = {extensionsUsed: ['KHR_texture_transform']},
+    wide = {KHR_texture_transform: {scale: [2, 2]}},
+    refused = [
+      {
+        edits: {...declared, [transform]: {KHR_texture_transform: {rotation: 0.5}}},
+        reason: /rotation is not supported/u
+      },
+      {edits: {...declared, [transform]: {KHR_texture_transform: {texCoord: 1}}}, reason: /set 0/u},
+      {edits: {[transform]: {KHR_other: {}}}, reason: /unrecognized_keys/u},
+      {edits: {[transform]: {KHR_texture_transform: {}}}, reason: /Declare KHR_texture_transform/u},
+      {edits: {[`${paint}.texCoord`]: 1}, reason: /set 0/u},
+      {edits: {'meshes.0.primitives.0.attributes': {POSITION: 0}}, reason: /needs TEXCOORD_0/u},
+      {edits: {'images.0': {mimeType: 'image/png', uri: 'skin.png'}}, reason: /Invalid query|embedded|GLB/u},
+      {edits: {'images.0.mimeType': 'image/webp'}, reason: /PNG or JPEG/u},
+      {edits: {'images.0.mimeType': 'image/jpeg'}, reason: /declared image type/u},
+      {edits: {'materials.0.baseColorTexture': {index: 0}}, reason: /"baseColorTexture"/u},
+      {image: png.slice(0, 24), reason: /truncated/u},
+      {image: png.slice(0, -12), reason: /truncated/u},
+      {edits: {'images.0.mimeType': 'image/jpeg'}, image: jpeg.slice(0, -2), reason: /truncated/u},
+      {edits: {'textures.0.extensions': {}}, reason: /"extensions"/u},
+      {edits: {'samplers.0.magFilter': nearest}, reason: /linear magnification/u},
+      {edits: {...declared, 'samplers.0.wrapS': clamp, [transform]: wide}, reason: /image edge/u},
+      {edits: {...declared, 'samplers.0.wrapT': mirrorRepeat, [transform]: wide}, reason: /image edge/u},
+      {edits: {'bufferViews.5.byteLength': limits.bytes}, reason: /PNG or JPEG/u},
+      {image: new Uint8Array(png.slice(0, 16)), reason: /PNG or JPEG/u},
+      {image: linearPng(new Uint8Array(limits.pixels + 1), limits.pixels + 1, 1), reason: /512 px/u},
+      {image: padded(limits.bytes + 1), reason: /1\.1 MB/u}
+    ]
+  for (const {edits, image, reason} of refused) {
+    const file = textured(image, edits)
+    assert.throws(() => read(file), reason, JSON.stringify({edits}))
+  }
 }
 
 // Propose the raised cap of a seamless disc by box and by crease growth, the same way on every run.

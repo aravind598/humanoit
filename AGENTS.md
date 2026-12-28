@@ -21,7 +21,7 @@ Commit the integration code, package metadata and required notices. Let users ob
 
 ## Work in a mature codebase
 
-Use an isolated worktree and coordinate overlapping edits. Preserve other changes and live environments. Before coding, trace the actual entry point, callers, types, UI and neighboring tests. Reproduce the issue or characterize current behavior. State the contract, smallest implementation and existing helper or library to reuse. Implement with concrete types and rationale comments. Follow [early strict-gate feedback](docs/fork-compatibility.md#early-strict-gate-feedback) before expanding the implementation. Keep refactoring, behavior changes, formatting and dependency upgrades separately reviewable where possible.
+Use an isolated worktree and coordinate overlapping edits. Preserve other changes and live environments. Before coding, trace the actual entry point, callers, types, UI and neighboring tests. Reproduce the issue or characterize current behavior. State the contract, smallest implementation and existing helper or library to reuse. Implement with concrete types and rationale comments. Follow [early strict-gate feedback](docs/fork-compatibility.md#early-strict-gate-feedback) before expanding the implementation. Before writing JS or TS, read [strict TypeScript](skills/strict-typescript/SKILL.md). Keep refactoring, behavior changes, formatting and dependency upgrades separately reviewable where possible.
 
 Treat external inputs as untrusted. Respect permissions and keep secrets and private data out of code, logs and reports. For a fix, demonstrate a failing regression before the correction. Never weaken tests or bless snapshots to get green. Verify the actual user path, update affected user documentation and report checks, skips and residual risk.
 
@@ -51,7 +51,7 @@ Develop and review independent slices in parallel using separate worktrees. Coor
 
 ### Portable workflows
 
-Keep new workflows agent- and harness-agnostic. Link the canonical Markdown and issue or PR forms from AGENTS.md or an existing skill. A human must be able to follow them without a specific vendor, private chat, memory, adapter or machine path. Keep optional integrations replaceable and opt-in, with no separate policy copy.
+Keep new workflows agent- and harness-agnostic. Link the canonical Markdown and issue or PR forms from AGENTS.md or an existing skill. A human must be able to follow them without a specific vendor, private chat, memory, adapter or machine path. Keep optional integrations replaceable and opt-in, with no separate policy copy. Before adding or changing rules, agent instructions or skills, read [shared agent rules](skills/shared-agent-rules/SKILL.md). It covers how to share a rule; [review-policy](skills/review-policy/SKILL.md) and the approval rules in the [compatibility runbook](docs/fork-compatibility.md) decide whether to change one.
 
 ### Agent learning loop
 
@@ -68,6 +68,8 @@ Use issues as the improvement backlog. Only for repeated, materially costly or u
 ## Review every pull request
 
 Every PR requires a targeted [Nanolize/Ponytail audit](skills/ponytail/SKILL.md) of the diff and affected callers. Record necessity, reuse, evidence for safe removals and behavior preserved. Read the pinned skills without running plugins. Use reviewed Git submodules for Git-hosted external skills, canonical links for web-only guidance and package managers for normal dependencies. Review pin updates separately. Before merging any PR, including one already open, use the [nine checks](.github/pull_request_template.md) and [compatibility runbook](docs/fork-compatibility.md). Give evidence and a GO or NO-GO for each item. Explain any inapplicable check. Passing tests alone cannot justify a change.
+
+Post every independent review on the pull request, whatever tool or model wrote it: a GitHub review of type **Comment** whose first line is `Independent review: <full head SHA> GO` or `Independent review: <full head SHA> NO-GO`, followed by who reviewed and the findings. A new commit needs a new review.
 
 1. Show measurable user value against doing nothing. Reject needless features, dependencies and code.
 2. Reject any acceptance criterion without relevant proof. Pair each goal with the exact check, observed outcome and pass, fail or skip reason at the reviewed revision. Support concrete reuse through simple interfaces. Avoid speculative abstractions.

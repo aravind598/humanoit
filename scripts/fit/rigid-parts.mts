@@ -17,15 +17,17 @@ interface Surface {
     metalness: number
     roughness: number
   }>
+  readonly omitted?: readonly string[]
   readonly positions: Numbers
   readonly reflected: boolean
+  readonly texture?: Readonly<{bytes: Readonly<Iterable<number>>; mime: string}>
   readonly triangles: Readonly<Iterable<number>>
   readonly uv?: Numbers
 }
 type Choice = Readonly<{joint: string; label: string; region: string}>
 
 // The native reader silently truncates longer labels. Packets use millimetres and UV thousandths.
-const bounds = {arguments: 2, label: 80, start: 0, tag: 12, thousand: 1000, verb: 3},
+const bounds = {arguments: 2, label: 80, matte: 0, start: 0, tag: 12, thousand: 1000, verb: 3},
   checkout = path.join(import.meta.dirname, '../..'),
   usage =
     'Use: source.glb COMPONENT_ID PART_ID to list islands, source.glb COMPONENT_ID PART_OR_ISLAND_ID joint|garment "Label" new.garment.json [mask.json selected|rest], or source.glb COMPONENT_ID PART_ID propose RULE_JSON new.mask.json',
@@ -106,8 +108,20 @@ const bounds = {arguments: 2, label: 80, start: 0, tag: 12, thousand: 1000, verb
    */
   packet = (surface: Surface, {joint, label, region}: Choice): Readonly<Uint8Array> => {
     const {color, metalness, roughness} = surface.material,
+      // A dropped metallic map would leave its factor, 1 by default, to turn the whole part metallic.
+      metal = surface.omitted?.includes('metallicRoughnessTexture') === true ? bounds.matte : metalness,
+      {texture} = surface,
       finish = {
-        material: {color: `#${new Color().setRGB(...color).getHexString()}`, metalness, roughness}
+        material: {
+          color: `#${new Color().setRGB(...color).getHexString()}`,
+          metalness: metal,
+          roughness,
+          // One repeat per UV unit. The native default tiles four times.
+          ...(texture && {
+            colorMap: `data:${texture.mime};base64,${globalThis.Buffer.from([...texture.bytes]).toString('base64')}`,
+            mapScale: 1
+          })
+        }
       },
       geometry = {parts: [nativePart(surface, region)], version: 1},
       wardrobe = createWardrobe()
@@ -239,5 +253,9 @@ if (
 ) {
   const written = joint === 'propose' ? String(maskText) : packet(surface, {joint, label, region})
   await writeFile(path.join(resolvedFolder, path.basename(output)), written, {flag: 'wx', mode: 0o600})
+  if (joint !== 'propose' && surface.omitted) {
+    const zeroed = surface.omitted.includes('metallicRoughnessTexture') ? ' Metalness was set to 0.' : ''
+    globalThis.process.stderr.write(`Omitted maps: ${surface.omitted.join(', ')}.${zeroed}\n`)
+  }
 }
 globalThis.process.stdout.write(report)

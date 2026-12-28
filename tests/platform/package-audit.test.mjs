@@ -50,6 +50,7 @@ await test('only pinned reference directories are excluded from source snapshots
   git(['init', '--quiet'])
   const pin = '940679f08ea7666a84a7cdf4b09557a5a0502dd7'
   for (const reference of [
+    'external/skills/miguelspizza',
     'external/skills/nanolize',
     'external/debug-tools/ast-grep',
     'external/debug-tools/context-mode',

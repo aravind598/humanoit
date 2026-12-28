@@ -16,3 +16,6 @@
 [submodule "debug-ast-grep"]
 	path = external/debug-tools/ast-grep
 	url = https://github.com/ast-grep/ast-grep.git
+[submodule "miguelspizza"]
+	path = external/skills/miguelspizza
+	url = https://github.com/MiguelsPizza/skills.git

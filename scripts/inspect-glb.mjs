@@ -8,6 +8,7 @@ import {geometryQuery} from '../src/automation/controls-protocol.js'
 import {glbScene} from '../src/conform/geometry.js'
 import {materialAudit} from '../src/conform/diagnostic-schema.js'
 import {wallReport as report} from '../src/conform/spatial-quality.js'
+import {z} from 'zod'
 /**
  * @typedef {Readonly<{attributes:unknown,count:unknown,uv:unknown,values:unknown}>} Coordinates
  * @typedef {Readonly<{index:unknown,rig:unknown,world:unknown}>} Geometry
@@ -115,6 +116,14 @@ const absentSlot = Symbol('no base color texture'),
       }
     }
   },
+  // What a part packet can be written from: a static scene of triangles, at most with moved texture coordinates.
+  triangleMode = 4,
+  convertible = z.object({
+    animations: z.array(z.unknown()).max(0).optional(),
+    extensionsUsed: z.array(z.literal('KHR_texture_transform')).optional(),
+    meshes: z.array(z.object({primitives: z.array(z.object({mode: z.literal(triangleMode).nullish()}))})),
+    scene: z.number()
+  }),
   limit = 134_217_728
 function check(ok){if(!ok)throw Error('Invalid or oversized GLB.')}
 function dimensions(scene,bytes,image){
@@ -256,8 +265,7 @@ export function inspectGLB(bytes,input={}){
   check(raw.asset?.version==='2.0'&&raw.buffers[0].uri==null)
   check(!raw.images?.some(image=>image.uri!=null)&&nodes.length<=10000)
   const source=createHash('sha256').update(bytes).digest('hex').slice(0,16)
-  const compatible=raw.scene!=null&&!raw.animations?.length&&!raw.images?.length&&!raw.extensionsUsed?.length&&
-    raw.meshes?.every(m=>m.primitives.every(p=>(p.mode??4)===4))
+  const compatible=convertible.safeParse(raw).success
   let order=0
   function visit(i,path,depth){
     check(depth<=64&&!seen.has(i))

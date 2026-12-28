@@ -145,9 +145,9 @@ for (const {attributes, density, finishes, materials, missing, primitive, slot, 
         .replace('"path"', '"partId":null,"path"'),
       twin = loose.parse(JSON.parse(sourced))
     reports.set('glbPlane', twin)
-    for (const [name, values] of Object.entries(samples.glbVariants)) {
-      const variant = writeGlb(samples.glb.json, new Uint8Array(new Float32Array(values).buffer))
-      reports.set(name, loose.parse(inspectGLB(variant, samples.glb.query)))
+    for (const [name, {floats, query}] of Object.entries(samples.glbVariants)) {
+      const variant = writeGlb(samples.glb.json, new Uint8Array(new Float32Array(floats).buffer))
+      reports.set(name, loose.parse(inspectGLB(variant, query)))
     }
     assert.deepEqual(componentFindings([{report: twin}]).components, [samples.expected.glbPlane])
     assert.equal(JSON.stringify(requests), sent)

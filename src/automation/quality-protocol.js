@@ -3,6 +3,7 @@ import {CommandError} from './errors.js'
 import {commands} from './controls-protocol.js'
 import {inspectFigure} from './inspect-figure.js'
 import {waitForEditor} from '../clothing/rest-fit.js'
+import {requestedLimits} from '../conform/diagnostic-schema.js'
 import {z} from 'zod'
 
 /**
@@ -30,7 +31,13 @@ class Comparison {
     id: Comparison.text,
     revision: Comparison.text.optional(),
     runs: z.array(Comparison.run).min(Comparison.limits.one).max(Comparison.limits.runs),
-    scope: z.strictObject({against: Comparison.text.nullable(), zone: Comparison.text.nullable()}).optional(),
+    scope: z
+      .strictObject({
+        against: Comparison.text.nullable(),
+        limits: requestedLimits.input,
+        zone: Comparison.text.nullable()
+      })
+      .optional(),
     source: z.enum(['glb', 'editor']),
     version: z.literal(Comparison.limits.version)
   })
@@ -52,10 +59,30 @@ class Comparison {
     if (past.scope && scope && (past.scope.against !== scope.against || past.scope.zone !== scope.zone)) {
       return 'Different neighbor or zone.'
     }
+    // Raising a limit must not read as a repair. Reordered limit keys are refused too, which is safe.
+    if (past.scope && scope && JSON.stringify(past.scope.limits) !== JSON.stringify(scope.limits)) {
+      return 'Different limits.'
+    }
     if (!stated && (source !== 'glb' || typeof revision !== 'string' || past.revision !== revision)) {
       return 'Not the same GLB revision, and sameComponent is not set.'
     }
     return ''
+  }
+  /**
+   * @param {Code} code - A check.
+   * @param {Measured['scope']} scope - What the report compared and asked.
+   * @returns {boolean} Whether the check applies to it.
+   */
+  static applies(code, scope) {
+    // Without a scope nothing says which limits were asked, so all of them stay applicable.
+    if (!scope) {
+      return true
+    }
+    if (requestedLimits.fields.has(code)) {
+      return requestedLimits.asks(code, scope.limits)
+    }
+    // Without a requested neighbor, contact and penetration do not apply.
+    return scope.against !== null || !['contact', 'penetration'].includes(code)
   }
   /**
    * @param {readonly Run[]} runs - Earlier runs, possibly none.
@@ -63,11 +90,7 @@ class Comparison {
    */
   diff(runs) {
     const {codes: found, scope, unknown} = this.component,
-      {against} = scope ?? {},
-      // Without a requested neighbor, contact and penetration do not apply.
-      applicable = findingCode.options.filter(
-        code => against !== null || !['contact', 'penetration'].includes(code)
-      ),
+      applicable = findingCode.options.filter(code => Comparison.applies(code, scope)),
       before = runs.at(Comparison.limits.latest) ?? {clear: [], open: []},
       measured = applicable.filter(code => !unknown.includes(code)),
       present = applicable.filter(code => found.includes(code)),

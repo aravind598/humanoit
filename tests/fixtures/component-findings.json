@@ -119,9 +119,15 @@
     "query": {"audit": true, "id": "node:0/primitive:0"}
   },
   "glbVariants": {
-    "glbOne": [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0],
-    "glbTwo": [2, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0],
-    "glbDefects": [0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]
+    "glbOne": {"floats": [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0], "query": {"audit": true, "id": "node:0/primitive:0"}},
+    "glbTwo": {"floats": [2, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0], "query": {"audit": true, "id": "node:0/primitive:0"}},
+    "glbDefects": {"floats": [0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], "query": {"audit": true, "id": "node:0/primitive:0"}},
+    "glbLimits": {"floats": [1, 0, 0, 2, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], "query": {"audit": true, "id": "node:0/primitive:0", "limits": {"jointMargin": 0, "minThickness": 1, "shoulderTolerance": 0}}},
+    "glbRaised": {"floats": [1, 0, 0, 2, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], "query": {"audit": true, "id": "node:0/primitive:0", "limits": {"jointMargin": 1, "minThickness": 1, "shoulderTolerance": 0}}},
+    "glbFewer": {"floats": [1, 0, 0, 2, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], "query": {"audit": true, "id": "node:0/primitive:0", "limits": {"jointMargin": 0}}},
+    "glbEmpty": {"floats": [1, 0, 0, 2, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], "query": {"audit": true, "id": "node:0/primitive:0", "limits": {}}},
+    "glbBare": {"floats": [1, 0, 0, 2, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], "query": {"audit": true, "id": "node:0/primitive:0"}},
+    "glbBroken": {"floats": [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0], "query": {"audit": true, "id": "node:0/primitive:0", "limits": {"jointMargin": 0, "minThickness": 1, "shoulderTolerance": 0}}}
   },
   "expected": {
     "details": [
@@ -142,7 +148,7 @@
     ],
     "weightsOnly": {
       "codes": ["invalidWeights"], "id": "node:0/primitive:0", "source": "glb",
-      "unknown": ["nonManifold", "degenerate", "uvOverlap", "unresolvedMaps", "contact", "penetration", "invalidPbr", "ignoredAlpha", "textureWithoutUV"],
+      "unknown": ["nonManifold", "degenerate", "uvOverlap", "unresolvedMaps", "contact", "penetration", "invalidPbr", "ignoredAlpha", "textureWithoutUV", "attachment", "thinShell", "jointOutsideBounds", "shoulderAsymmetry", "proportion"],
       "partId": "p09e0bdbfaeac826f-0", "revision": "09e0bdbfaeac826f"
     },
     "unavailable": [
@@ -155,6 +161,20 @@
     }
   },
   "compare": [
+    [
+      {"run":"glbLimits","status":"first","last":{"clear":["invalidWeights","nonManifold","degenerate","unresolvedMaps","invalidPbr","ignoredAlpha","textureWithoutUV"],"open":["jointOutsideBounds"]}},
+      {"run":"glbLimits"},
+      {"run":"glbRaised","status":"notComparable","stated":true,"reason":"Different limits."},
+      {"run":"glbFewer","status":"notComparable","stated":true,"reason":"Different limits."},
+      {"run":"glbEmpty","status":"notComparable","stated":true,"reason":"Different limits."},
+      {"run":"glbBare","status":"notComparable","stated":true,"reason":"Different limits."},
+      {"run":"glbBroken","stated":true,"changes":{"added":["invalidWeights"]}},
+      {"run":"glbLimits","stated":true,"changes":{"cleared":["invalidWeights"]}}
+    ],
+    [
+      {"run":"glbBare","status":"first"},
+      {"run":"glbLimits","status":"notComparable","stated":true,"reason":"Different limits."}
+    ],
     [
       {"run":"plane","status":"first","last":{"clear":["nonManifold","degenerate","uvOverlap","unresolvedMaps","invalidPbr","ignoredAlpha","textureWithoutUV"],"open":[]}},
       {"run":"bad","changes":{"added":["nonManifold","degenerate","uvOverlap","unresolvedMaps"]},"stated":true},
@@ -266,7 +286,7 @@
     ]
   ],
   "limits": {
-    "points": [0,0,0,1,0,0,0,1,0,0,0,1], "faces": [0,2,1,0,1,3,1,2,3,2,0,3], "lanes": [1,0,0,0],
+    "points": [0,0,0,1,0,0,0,1,0,0,0,1], "faces": [0,2,1,0,1,3,1,2,3,2,0,3], "lanes": [1,0,0,0], "states": 15,
     "anatomy": {"height":1,"chest":1,"waist":1,"hips":1,"shoulderHeightDelta":-0.02,"landmarks":{}},
     "cases": [
       {"name":"attachment within","limits":{"attachment":{"joint":"hand_l","maxDistance":2,"vertex":1}},"own":[["hand_l",0]],"check":{"code":"attachment","limit":2,"observed":1,"exceeded":false,"joints":[{"distance":1,"name":"hand_l"}],"vertices":[1]}},
@@ -312,6 +332,9 @@
       {"name":"ratio on the maximum","limits":{"waistHipRange":[0.7,0.8]},"ratio":0.8,"check":{"code":"proportion","limit":[0.7,0.8],"observed":0.8,"exceeded":false}},
       {"name":"reversed range","limits":{"waistHipRange":[0.9,0.7]},"ratio":0.8,"check":{"code":"proportion","limit":[0.9,0.7],"observed":null,"exceeded":null}},
       {"name":"no ratio","limits":{"waistHipRange":[0,1]},"ratio":null,"check":{"code":"proportion","limit":[0,1],"observed":null,"exceeded":null}}
-    ]
+    ],
+    "units": {"attachment": "m", "jointOutsideBounds": "m", "proportion": "ratio", "shoulderAsymmetry": "m", "thinShell": "m"},
+    "finding": [1, 0.5, "m", [{"distance": 1, "name": "hand_l"}]],
+    "scope": {"against": null, "zone": null}
   }
 }

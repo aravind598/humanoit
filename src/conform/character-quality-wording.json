@@ -26,5 +26,20 @@
     "next": "Use a blended or masked material, or set the opacity to 1."},
   "textureWithoutUV": {"confidence": "measured", "severity": "review", "unit": "textures",
     "expected": "Every texture selects a UV set that the mesh has.",
-    "next": "Add the selected UV set, or point the texture at an existing one."}
+    "next": "Add the selected UV set, or point the texture at an existing one."},
+  "attachment": {"confidence": "measured", "severity": "review", "unit": "m",
+    "expected": "The vertex is within your distance of the joint.",
+    "next": "Inspect the vertex and the joint in a close view."},
+  "thinShell": {"confidence": "sampled", "severity": "review", "unit": "m",
+    "expected": "Sampled walls are at least your minimum thickness.",
+    "next": "Inspect the listed faces. Sampling can miss thinner places."},
+  "jointOutsideBounds": {"confidence": "heuristic", "severity": "review", "unit": "m",
+    "expected": "Joints stay within your margin of the component bounds.",
+    "next": "Inspect the listed joints. A part can cover only some of a skeleton on purpose."},
+  "shoulderAsymmetry": {"confidence": "measured", "severity": "review", "unit": "m",
+    "expected": "The shoulder heights differ by no more than your tolerance.",
+    "next": "Inspect the shoulders from the front in the current pose."},
+  "proportion": {"confidence": "measured", "severity": "review", "unit": "ratio",
+    "expected": "The waist to hip ratio is within your range.",
+    "next": "Compare the waist and hip girths with what you intend."}
 }

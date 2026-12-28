@@ -33,8 +33,8 @@ node scripts/inspect-glb.mjs '{"offset":8}' < "$work/model.glb"
 node scripts/fit/rigid-parts.mts "$work/model.glb" node:0/primitive:0 PART_ID head "Crown" "$work/crown.garment.json"
 ```
 
-The inspector lists 8 rows per page. A null `partId` means the file has images, animation, extensions, a
-non-triangle primitive or no default scene, and cannot be converted.
+The inspector lists 8 rows per page. A null `partId` means the file has animation, an extension other than
+`KHR_texture_transform`, a non-triangle primitive or no default scene, and cannot be converted.
 
 The arguments are the source, both ids, a joint or `garment`, a label of up to 80 characters and a new
 output file. A joint (`head`, `neck_01`, `spine_03`, `pelvis`, `hand_l`, `hand_r`, `foot_l` or
@@ -43,11 +43,20 @@ with stature. Its axes are the world axes of the fitting pose, not the joint's r
 fitted `projectGarment` in the absolute spread-arm frame above. Author the GLB in metres, +Y up and +Z
 forward. Node transforms are applied and the packet is written in millimetres.
 
-Geometry, UV0, flat colour, metalness and roughness carry over. Normals do not, and the native woven finish
-applies. Limits are 40,000 vertices, 80,000 triangles, 128 MiB, 2 m from the origin on each axis and UVs
-within ±100. The command refuses textures, transparent or emissive materials, vertex colours, skins, morph
-targets, sparse accessors, extensions, degenerate triangles, clothing labels on a joint and a `partId` from
-older bytes. Then import the file, or replace a fitted layer as below.
+Geometry, UV0, flat colour, metalness, roughness and one base color texture carry over. Normals do not, and
+the native woven finish applies. Limits are 40,000 vertices, 80,000 triangles, 128 MiB, 2 m from the origin
+on each axis and UVs within ±100. The command refuses transparent or emissive materials, vertex colours,
+skins, morph targets, sparse accessors, other extensions, degenerate triangles, clothing labels on a joint
+and a `partId` from older bytes. Then import the file, or replace a fitted layer as below.
+
+The texture must be an embedded PNG or JPEG on UV0, at most 512 px per side and 1,124,982 bytes, with linear
+magnification. Resize larger ones first. The image is copied unchanged, and the packet's UVs already include
+any `KHR_texture_transform` offset and scale. Rotation is refused. Native maps repeat, so clamped or mirrored
+wrap is accepted only when every UV stays half a texel inside the image (smaller mipmaps can still bleed). A
+truncated image is refused, but pixels are not decoded, so other damage shows up when the editor loads it.
+
+Normal, occlusion, metallic-roughness and unused emissive maps are named on stderr and left out. If its map is left out,
+metalness is written as 0, or the part would turn metallic.
 
 ## Take one island
 

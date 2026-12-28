@@ -38,7 +38,7 @@ The reader rejects conflicting check statuses and jobs absent from the reported 
 
 Use the Actions summary only to locate test totals. It checks for six unique counts, matching outcomes and a following duration. Missing or malformed evidence requires raw inspection. Compare skips, TODOs and warnings with the native report. A custom skip reason can replace the literal `# SKIP`. The runner owns temporary log copies and removes them with the job. No tests are rerun or cached.
 
-Record each goal, expected result, command and observation once. Link evidence from each decision. Use `git diff --stat <previous-head> <current-head>` only to locate follow-up edits. Review the full base-to-head diff and affected callers, require an Astra or Opus review and an engineering review of the exact tested candidate, and follow the [final merge check](../../docs/fork-compatibility.md#compare-before-merging) to determine which checks and review to refresh. A zero command exit cannot authorize merging.
+Record each goal, expected result, command and observation once. Link evidence from each decision. Use `git diff --stat <previous-head> <current-head>` only to locate follow-up edits. Review the full base-to-head diff and affected callers, require an independent review and an engineering review of the exact tested candidate, and follow the [final merge check](../../docs/fork-compatibility.md#compare-before-merging) to determine which checks and review to refresh. A zero command exit cannot authorize merging.
 
 ### Offline quality checks
 

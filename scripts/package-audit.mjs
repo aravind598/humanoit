@@ -147,6 +147,7 @@ function listSources() {
   }
   const pins = new Set([
     'external/mcp-protocol',
+    'external/skills/miguelspizza',
     'external/skills/nanolize',
     'external/skills/ponytail',
     'external/debug-tools/ast-grep',
