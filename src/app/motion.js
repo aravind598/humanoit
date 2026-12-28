@@ -225,6 +225,7 @@ export function motionPlayback(ctx){
   }
   // Live samples use the same fitted-face path as saved takes. The
   // capture signal owns the camera and decoder, including pending opens.
+  /** @type {AbortController|null|undefined} */
   let capture
   function beginCapture(){
     stop()
@@ -442,29 +443,35 @@ export function motionPlayback(ctx){
       else if(!suspended&&forceStill&&!ctx.footLift?.active)ctx.dynamics.enter()
     }
   }
-  let importRequest=0
+  let importRequest=0,importOwner=0,newestImport={task:0}
   // Both Library pickers share ownership. A playback task or project change
   // also invalidates the request, even when no newer file was chosen.
-  function beginLibraryImport() {
+  function beginLibraryImport(/** @type {boolean} */ libraryOnly=false) {
     const request=++importRequest,token=task,model=ctx.model,state=ctx.s
-    let playbackTask=token
+    const own=newestImport={task:token}
     /** @type {unknown} */
     const editor = ctx
-    const current=()=>request===importRequest&&task===playbackTask&&
+    const current=()=>request>=importOwner&&task===own.task&&
       typeof editor==='object'&&editor!==null&&'model' in editor&&editor.model===model&&'s' in editor&&editor.s===state&&
-      !ctx.loading&&!capture&&ctx.tab==='Animation'&&ctx.sub==='Library'
+      !('loading' in editor&&Boolean(editor.loading))&&!capture&&
+      (!libraryOnly||'tab' in editor&&editor.tab==='Animation'&&'sub' in editor&&editor.sub==='Library')
     /** @type {unknown} */
     const capturedModel = model
     // Follow only the exact task allocated by start, not a later playback.
     const ownTask = (/** @type {number} */ playbackToken) => {
-      playbackTask = playbackToken
+      // An open newer picker survives this import starting.
+      if (newestImport.task === own.task) {
+        newestImport.task = playbackToken
+      }
+      own.task=playbackToken
     }
-    return {current, model: capturedModel, ownTask}
+    return {current, model: capturedModel, ownTask, claim:()=>{importOwner=request}}
   }
   async function addSoma(){
-    const {current, model, ownTask} = beginLibraryImport()
+    const {current, model, ownTask, claim} = beginLibraryImport(true)
     const file=await readFile('.json')
     if(!file||!current())return
+    claim()
     try{
       const clip=await readSomaMotion(file,current)
       if(!clip||!current())return
@@ -479,7 +486,7 @@ export function motionPlayback(ctx){
     }catch(e){if(current())ctx.error(e)}
   }
   async function addFile(){
-    const {current, ownTask} = beginLibraryImport()
+    const {current, ownTask, claim} = beginLibraryImport()
     try{
       /** @type {unknown} */
       const picked = await readFile('.glb,.fbx,.uhmotion')
@@ -490,6 +497,7 @@ export function motionPlayback(ctx){
       if (!file) {
         return
       }
+      claim()
       pause()
       const bytes=await file.arrayBuffer()
       if (!current()) {
@@ -516,7 +524,8 @@ export function motionPlayback(ctx){
   // Playback also runs without a panel. Build the controls once, on first use.
   let renderPrompts
   function prompts(){
-    renderPrompts??=promptPanel(ctx,{add:addClip,play:id=>start(id,1,0),get task(){return task}})
+    renderPrompts??=promptPanel(ctx,{add:addClip,play:async(/** @type {string} */ id)=>{await start(id,1,0)},
+      get task(){return `${String(task)}:${String(importOwner)}`}})
     return renderPrompts()
   }
   function contacts(){
