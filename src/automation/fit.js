@@ -44,7 +44,9 @@ async function fit(ctx,args,store,signal,progress){
     throw new CommandError('Invalid fit. Check the input coordinates and pose.')
   progress('Checking surface distances…')
   const q=await measureScan(result.reconstructedPositionsCm,target,signal,b.triangles)
+  const {coverageNotes}=await import('../conform/scan-coverage.ts')
   check(ctx,item,store,signal)
+  const missed=coverageNotes(b,result,target,q).at(0)
   const report=commands.humanoit_fit_mesh.outputSchema.parse({
     fitId:crypto.randomUUID(),axis:target.up,units:mesh.format==='GLB'?'m':({1:'cm',100:'m',0.1:'mm'})[target.unit],
     heightCm:target.cm,faceFitted:!!result.face,
@@ -56,6 +58,7 @@ async function fit(ctx,args,store,signal,progress){
   item.fitId=report.fitId
   previews.set(ctx,item)
   ctx.notify('Mesh preview · RMS '+report.finalRmsMm.toFixed(2)+' mm · Fit → scan max '+report.gaps.maxMm.toFixed(2)+' mm'+
+    (missed===undefined?'':' · '+missed.slice(0,-1))+
     (q.reverseGaps?' · Scan → fit sample max '+q.reverseGaps.maxMm.toFixed(2)+' mm':'')+' · No changes applied.')
   return report
 }
