@@ -249,6 +249,107 @@ await test('a stale ID cannot authorize a swap through the native first-layer fa
   assert.throws(() => startReplacement(live), PartReplacementError)
 })
 
+await test('Clothing checks declared formats and readable pixels before acknowledging a replacement', async () => {
+  const wardrobe = outfit(stored)
+  const before = globalThis.structuredClone(wardrobe)
+  /** @type {string[]} */
+  const errors = []
+  const editor = {
+    clothing: {showOutfit: () => assert.fail('changed outfit')},
+    edit: () => assert.fail('wrote history'),
+    /** @param {unknown} reason - The editor must get a fixed error without private file data. */
+    error: reason => {
+      assert.ok(reason instanceof PartReplacementError)
+      errors.push(reason.message)
+    },
+    notify: () => assert.fail('false success'),
+    s: {engine: 'epic', wardrobe},
+    tab: 'Clothing'
+  }
+  const original = Reflect.get(globalThis, 'createImageBitmap')
+  let decodes = 0
+  Reflect.set(globalThis, 'createImageBitmap', async () => {
+    decodes += 1
+    await Promise.resolve()
+    throw new Error('private decoder detail')
+  })
+  try {
+    const mislabeled = globalThis.structuredClone(source)
+    mislabeled.regions.piece.material.colorMap = colorMap.replace('image/png', 'image/jpeg')
+    const wrongFormat = importAction(editor, async () => {
+      await Promise.resolve()
+      return packet([mislabeled])
+    })
+    assert.ok(wrongFormat !== false)
+    await wrongFormat.run()
+    assert.deepEqual(errors, ['Invalid garment image format.'])
+    assert.equal(decodes, 0)
+    const badPadding = globalThis.structuredClone(source)
+    badPadding.regions.piece.material.colorMap = 'data:image/png;base64,A'
+    await assert.rejects(startReplacement(wardrobe)(packet([badPadding])), {
+      message: 'Invalid garment image format.',
+      name: 'PartReplacementError'
+    })
+    const corrupt = importAction(editor, async () => {
+      await Promise.resolve()
+      return packet([source])
+    })
+    assert.ok(corrupt !== false)
+    await corrupt.run()
+    assert.deepEqual(errors, ['Invalid garment image format.', 'Could not decode a garment texture.'])
+    assert.equal(decodes, 1)
+    assert.deepEqual(wardrobe, before)
+  } finally {
+    Reflect.set(globalThis, 'createImageBitmap', original)
+  }
+})
+
+await test('release shared bitmaps before accepting, refusing or abandoning a changed slot', async () => {
+  const {items, version} = outfit(stored)
+  const live = {items, selected: stored.id, version}
+  const shared = packet([{...source, regions: {...source.regions, whole: {material}}}])
+  const original = Reflect.get(globalThis, 'createImageBitmap')
+  const counts = {closed: 0, decoded: 0}
+  let width = 1
+  let switchSlot = false
+  const refused = () => assert.fail('Invalid or stale decoded data cannot create an edit')
+  Reflect.set(globalThis, 'createImageBitmap', async () => {
+    counts.decoded += 1
+    await Promise.resolve()
+    if (switchSlot) {
+      live.selected = sibling.id
+    }
+    return {
+      close: () => {
+        counts.closed += 1
+      },
+      height: 1,
+      width
+    }
+  })
+  try {
+    const apply = startReplacement(live)
+    await assert.rejects(apply(paintedMesh(beyondLimit, 1), refused), /512 px/u)
+    assert.deepEqual(counts, {closed: 0, decoded: 0})
+    const accepted = await apply(shared)
+    assert.deepEqual(packWardrobe(accepted)?.maps, [colorMap])
+    assert.deepEqual(counts, {closed: 1, decoded: 1})
+
+    width = beyondLimit
+    await assert.rejects(apply(shared, refused), /512 px/u)
+    assert.deepEqual(counts, {closed: 2, decoded: 2})
+
+    width = 1
+    switchSlot = true
+    await assert.rejects(apply(shared, refused), /mesh changed/iu)
+    assert.deepEqual(counts, {closed: 3, decoded: 3})
+    assert.deepEqual(live.items, outfit(stored).items)
+    assert.equal(live.selected, sibling.id)
+  } finally {
+    Reflect.set(globalThis, 'createImageBitmap', original)
+  }
+})
+
 await test('cancel and late project changes leave editor history untouched', async () => {
   let state = {engine: 'epic', wardrobe: outfit(stored)}
   const clothing = {showOutfit: () => assert.fail('changed outfit')}

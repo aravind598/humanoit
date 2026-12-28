@@ -141,4 +141,67 @@ const mapHeaderProblem = (data: string, use: MapUse, usedPixels: number): string
   return typeof size === 'string' ? size : mapSizeProblem(size[0], size[1], use, usedPixels)
 }
 
-export {mapHeaderProblem, mapSizeProblem}
+type Mime = 'png' | 'jpeg' | 'webp'
+interface DecodedMap {
+  readonly width: number
+  readonly height: number
+  readonly mime: Mime
+}
+
+/**
+ * @param {string} binary - The binary string returned by atob, one code unit per byte.
+ * @returns {Uint8Array<ArrayBuffer>} Original bytes. UTF-8 encoding would change values above 127.
+ */
+const byteArray = (binary: string): Uint8Array<ArrayBuffer> => {
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < bytes.length; index += 1) {
+    bytes[index] = Number(binary.codePointAt(index))
+  }
+  return bytes
+}
+
+const imageFormat = (raw: string): Mime | undefined => {
+  if (raw.startsWith('\u0089PNG\r\n\u001A\n')) {
+    return 'png'
+  }
+  if (raw.startsWith('\u00FF\u00D8\u00FF')) {
+    return 'jpeg'
+  }
+  if (raw.startsWith('RIFF') && raw.slice(8, 12) === 'WEBP') {
+    return 'webp'
+  }
+  return undefined
+}
+
+/**
+ * An embedded map has already passed its caller's header budget. A standalone upload has
+ * no declaration, so apply its budget here. Never retain a bitmap or expose decoder details.
+ * @param {string} raw - One binary string returned by atob.
+ * @param {string} [header] - Declared data URI prefix before the comma, if embedded.
+ * @returns {Promise<DecodedMap | string>} Pixel dimensions and subtype, or a fixed refusal.
+ */
+const decodeGarmentImage = async (raw: string, header?: string): Promise<DecodedMap | string> => {
+  const mime = imageFormat(raw)
+  if (!mime || (header !== undefined && header !== `data:image/${mime};base64`)) {
+    return 'Invalid garment image format.'
+  }
+  if (header === undefined) {
+    const problem = mapHeaderProblem(raw, 'standalone', 0)
+    if (problem !== undefined) {
+      return problem
+    }
+  }
+  let bitmap: ImageBitmap
+  try {
+    const file = new globalThis.Blob([byteArray(raw)], {type: `image/${mime}`})
+    bitmap = await globalThis.createImageBitmap(file)
+  } catch {
+    return 'Could not decode a garment texture.'
+  }
+  const {width, height} = bitmap
+  bitmap.close()
+  return {width, height, mime}
+}
+
+export type {DecodedMap}
+export {byteArray, decodeGarmentImage, mapHeaderProblem, mapSizeProblem}
