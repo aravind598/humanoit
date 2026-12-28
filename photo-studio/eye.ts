@@ -291,4 +291,4 @@ function dressEyes(scene: Readonly<Pick<Scene, 'traverse' | 'updateMatrixWorld'>
   }
 }
 
-export {dressEyes}
+export {dressEyes, eyeName, named, skinName}
