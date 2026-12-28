@@ -6,6 +6,7 @@ import {
   BoxGeometry,
   BufferGeometry,
   Color,
+  DataTexture,
   DirectionalLight,
   Group,
   Mesh,
@@ -22,6 +23,7 @@ import {
   Skeleton,
   SkinnedMesh,
   SphereGeometry,
+  SRGBColorSpace,
   Texture,
   Vector3,
   WebGPURenderer
@@ -34,6 +36,7 @@ import {eyeFrame, lidMargins} from './eye-lids.ts'
 import {framing} from './framing.js'
 import {addClassicLamps} from './lighting.ts'
 import {bindPortrait, PortraitLook} from './portrait.ts'
+import {skinAreas} from './skin-areas.ts'
 import {dressSkin} from './skin.ts'
 import {reflectionSession} from './reflection-session.js'
 import {lifetime} from './lifetime.js'
@@ -979,4 +982,110 @@ await test('only the standard skin material changes, all or nothing, and comes b
   scene.add(new Mesh(new BoxGeometry(), broken))
   assert.throws(() => dressSkin(scene), /broken skin/u)
   assert.deepEqual(worn(), before)
+})
+
+// A 16 by 16 colour map: skin, with a redder patch in the middle when it has lips.
+function colourMap(/** @type {boolean} */ lips) {
+  const data = new Uint8Array(16 * 16 * 4)
+  for (let at = 0; at < 16 * 16; at += 1) {
+    const inside = Math.abs((at % 16) - 7.5) < 4 && Math.abs(Math.floor(at / 16) - 7.5) < 3
+    data.set(lips && inside ? [170, 80, 85, 255] : [200, 150, 130, 255], at * 4)
+  }
+  const map = new DataTexture(data, 16, 16)
+  map.colorSpace = SRGBColorSpace
+  return map
+}
+
+// Eyeballs 64 mm apart, lids leaving 8 mm open, skin around the mouth and two ears 3 mm thick.
+function face(lips = true) {
+  const globe = new SphereGeometry(0.01309)
+  const at = globe.getAttribute('position')
+  const uv = globe.getAttribute('uv')
+  for (let index = 0; index < uv.count; index += 1) {
+    uv.setXY(index, at.getX(index) / 0.02618 + 0.5, at.getY(index) / 0.02618 + 0.5)
+  }
+  const eyes = [-0.032, 0.032].map(x => {
+    const eye = new Mesh(globe, new MeshStandardMaterial({name: 'Cornea and iris'}))
+    eye.position.set(x, 1.6, 0)
+    return eye
+  })
+  const material = new MeshStandardMaterial({name: 'Character surface', map: colourMap(lips)})
+  const lids = [-0.032, 0.032].flatMap(x =>
+    [0.012, -0.012].map(
+      y => new Mesh(new PlaneGeometry(0.03, 0.016, 30, 32).translate(x, 1.6 + y, 0.014), material)
+    )
+  )
+  const mouth = new PlaneGeometry(0.08, 0.05, 40, 25).translate(0, 1.6 - 1.15 * 0.064, 0.012)
+  const lower = new Mesh(mouth, material)
+  const ears = [-1, 1].flatMap(side =>
+    [0, 0.003].map(depth => {
+      const flap = new PlaneGeometry(0.02, 0.03, 10, 12)
+        .rotateY((side * (depth ? 1 : -1) * Math.PI) / 2)
+        .translate(side * (0.07 + depth), 1.6, -0.07)
+      return new Mesh(flap, material)
+    })
+  )
+  const scene = new Scene().add(...eyes, ...lids, lower, ...ears)
+  scene.updateMatrixWorld()
+  return {scene, eyes, lids, lower, ears, skin: [...lids, lower, ...ears]}
+}
+
+// The largest of one channel's weights over the skin meshes in those places: the four lids (upper
+// then lower, each eye), the mouth, then the four ear faces.
+function most(
+  /** @type {readonly ArrayLike<number>[]} */ weights,
+  /** @type {readonly number[]} */ places,
+  /** @type {number} */ channel
+) {
+  const values = places.flatMap(place => Array.from(weights[place] ?? []))
+  return Math.max(0, ...values.filter((_, index) => index % 3 === channel))
+}
+
+await test('lips, lid lines and ears are found where they are, and nowhere else', () => {
+  const {eyes, skin} = face()
+  const areas = skinAreas(skin, eyes)
+  assert.ok(areas.lips && areas.lips.skin - areas.lips.lip > 0.1)
+  const [upper, under, mouth, sides] = [[0, 2], [1, 3], [4], [5, 6, 7, 8]]
+  const {weights} = areas
+  const found = [most(weights, mouth, 0), most(weights, upper, 1), most(weights, sides, 2)]
+  const elsewhere = [most(weights, sides, 0), most(weights, under, 1), most(weights, mouth, 2)]
+  assert.ok(Math.min(...found) > 0.9)
+  assert.deepEqual(elsewhere, [0, 0, 0])
+})
+
+await test('an area that is not clearly there is left alone', () => {
+  const plain = face(false)
+  const areas = skinAreas(plain.skin, plain.eyes)
+  assert.equal(areas.lips, undefined)
+  assert.equal(most(areas.weights, [4], 0), 0)
+  const {eyes, skin, lower} = face()
+  assert.equal(skinAreas(skin, eyes.slice(1)).weights.length, 0)
+  assert.equal(skinAreas([], eyes).weights.length, 0)
+  // Thick ears let no light through, and without lids there is no lid line.
+  const bare = skinAreas([lower, skin[5], skin[7]], eyes)
+  assert.ok(bare.lips)
+  assert.deepEqual([most(bare.weights, [0, 1, 2], 1), most(bare.weights, [0, 1, 2], 2)], [0, 0])
+})
+
+await test('the areas go onto the skin with its material and come off again, or not at all', t => {
+  const {scene, eyes, skin, lower} = face()
+  const original = lower.material
+  const marked = () =>
+    Array.from(skin.keys()).filter(at => skin[at]?.geometry.hasAttribute('portraitArea') === true)
+  const freed = t.mock.method(BufferGeometry.prototype, 'dispose')
+  const restore = dressSkin(scene)
+  const material = lower.material
+  assert.ok(material instanceof MeshPhysicalNodeMaterial)
+  assert.ok(material.colorNode && material.roughnessNode && material.specularIntensityNode)
+  assert.equal(marked().length, skin.length)
+  restore()
+  assert.equal(lower.material, original)
+  assert.deepEqual([marked().length, freed.mock.callCount()], [0, skin.length])
+  // Without eyes nothing is found, and the plain skin material goes on with no weights.
+  scene.remove(...eyes)
+  const plain = dressSkin(scene)
+  const bare = lower.material
+  assert.ok(bare instanceof MeshPhysicalNodeMaterial)
+  assert.deepEqual([bare.colorNode, bare.roughnessNode, marked().length], [null, null, 0])
+  plain()
 })

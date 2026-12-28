@@ -153,5 +153,5 @@ function lidMargins(skin: readonly unknown[], frame: Frame): Lids | undefined {
   return {from, to, margins}
 }
 
-export {diameter, eyeFrame, isMesh, lidMargins}
+export {asMesh, diameter, eyeFrame, isMesh, lidMargins}
 export type {Frame, Lids}

@@ -1,9 +1,18 @@
 // The portrait look's skin: red light wraps past the shadow edge, a second tighter highlight sits on
 // the broad one, pores break it up and the brightest parts roll off.
-// ponytail: constants over the whole skin, not curvature or area maps; export those to vary them.
-import {Mesh, MeshPhysicalNodeMaterial, MeshStandardMaterial, Node, type Scene} from 'three/webgpu'
+// ponytail: constants over the whole skin, not curvature maps; export those to vary them.
+import {
+  BufferAttribute,
+  type BufferGeometry,
+  type Mesh,
+  MeshPhysicalNodeMaterial,
+  MeshStandardMaterial,
+  Node,
+  type Scene
+} from 'three/webgpu'
 import {
   abs,
+  attribute,
   BRDF_GGX as highlight,
   cross,
   dFdx,
@@ -14,6 +23,8 @@ import {
   fwidth,
   length,
   materialNormal,
+  materialColor,
+  materialRoughness,
   max,
   min,
   mix,
@@ -21,6 +32,7 @@ import {
   normalize,
   normalView,
   normalViewGeometry,
+  normalWorldGeometry,
   output,
   PI,
   positionLocal,
@@ -32,9 +44,16 @@ import {
   vec3,
   vec4
 } from 'three/tsl'
+import {isMesh} from './eye-lids.ts'
+import {eyeName, named, skinName} from './eye.ts'
+import {type Areas, skinAreas} from './skin-areas.ts'
 
-// The name the editor's export gives the baked skin.
-const skinName = 'Character surface'
+// Lips are glossier. Their slit faces the lamps unshadowed and would sparkle.
+const lipRoughness = 0.46
+// How much of the skin's own colour the baked lid line is lifted to, per channel.
+const lidFloor = {r: 0.34, g: 0.27, b: 0.25}
+// Light through the ears: colour passed, bend towards the normal and strength. Dark skin passes less.
+const through = {r: 1.5, g: 0.32, b: 0.2, bend: 0.25, strength: 0.07}
 // Index of refraction of skin's surface.
 const ior = 1.4
 // Per colour channel: how much of the relief is smoothed away, and how far light wraps.
@@ -66,8 +85,8 @@ function isColour(node: unknown): node is Solid {
   return node instanceof Node && 'addAssign' in node
 }
 
-// What one lamp adds on top of the standard lighting of skin.
-function scatter({lightDirection, lightColor, reflectedLight}: Light): void {
+// What one lamp adds on top of the standard lighting of skin. `behind` is what thin parts let through.
+function scatter({lightDirection, lightColor, reflectedLight}: Light, behind: unknown): void {
   const {directDiffuse, directSpecular} = reflectedLight
   if (
     !isColour(lightDirection) ||
@@ -96,6 +115,11 @@ function scatter({lightDirection, lightColor, reflectedLight}: Light): void {
     throw new TypeError('Expected the highlight node')
   }
   directSpecular.addAssign(lightColor.mul(hard).mul(oil.weight).mul(lobe))
+  if (isColour(behind)) {
+    const half = normalize(lightDirection.add(normalView.mul(through.bend)))
+    const seen = positionViewDirection.dot(half.negate()).clamp()
+    directDiffuse.addAssign(lightColor.mul(behind).mul(seen.mul(seen)))
+  }
 }
 
 // Pores as a small bump on the mapped normal, faded out where they would be smaller than a pixel.
@@ -136,24 +160,54 @@ function shoulder(): Node<'vec4'> {
 }
 
 class SkinMaterial extends MeshPhysicalNodeMaterial {
+  public behind: Solid | undefined
+
   public override setupLightingModel(): LightingModel {
     const model = super.setupLightingModel()
     const standard = model.direct.bind(model)
     model.direct = (light: Light, ...rest: readonly unknown[]): void => {
       Reflect.apply(standard, undefined, [light, ...rest])
-      scatter(light)
+      scatter(light, this.behind)
     }
     return model
   }
 }
 
-function skinMaterial(source: unknown): SkinMaterial {
+// Adds the nodes of the areas that were found; the others stay as the plain skin has them.
+function dressAreas(material: unknown, {weights, tone, lips}: Areas): void {
+  if (!(material instanceof SkinMaterial) || weights.length === 0) {
+    return
+  }
+  const area = attribute<'vec3'>('portraitArea', 'vec3')
+  const base = materialColor.rgb
+  // A weight of nothing leaves its term as the plain skin has it.
+  const floor = vec3(tone.r * lidFloor.r, tone.g * lidFloor.g, tone.b * lidFloor.b)
+  material.colorNode = mix(base, max(base, floor), area.y)
+  const passed = smoothstep(0.06, 0.25, float(tone.g)).max(0.15).mul(through.strength)
+  material.behind = base
+    .mul(vec3(through.r, through.g, through.b))
+    .mul(area.z)
+    .mul(passed)
+  if (lips) {
+    // The border is where the map's colour has gone most of the way from skin towards lip.
+    const tint = float(lips.skin)
+      .sub(base.g.div(max(base.r, 0.001)))
+      .div(lips.skin - lips.lip)
+    const mask = smoothstep(0.32, 0.6, tint.clamp()).mul(area.x)
+    const slit = smoothstep(0.55, 0.85, normalWorldGeometry.y).mul(area.x)
+    material.roughnessNode = mix(mix(materialRoughness, float(lipRoughness), mask), float(1), slit)
+    material.specularIntensityNode = float(1).sub(slit)
+  }
+}
+
+function skinMaterial(source: unknown, areas: Areas): SkinMaterial {
   const material = new SkinMaterial()
   // Standard fields only, as Three's own conversion takes them: maps, colour, sides and the rest.
   Reflect.apply(Reflect.get(MeshStandardMaterial.prototype, 'copy'), material, [source])
   material.ior = ior
   material.normalNode = relief()
   material.outputNode = shoulder()
+  dressAreas(material, areas)
   return material
 }
 
@@ -166,23 +220,55 @@ function isSkin(material: unknown): material is MeshStandardMaterial {
   )
 }
 
+// Gives each skin geometry its area weights. Returns what takes them off again.
+function mark(meshes: readonly unknown[], weights: Areas['weights']): () => void {
+  const marked: BufferGeometry[] = []
+  for (const [slot, node] of meshes.entries()) {
+    const weight = weights.at(slot)
+    if (isMesh(node) && weight !== undefined) {
+      node.geometry.setAttribute('portraitArea', new BufferAttribute(Float32Array.from(weight), 3))
+      marked.push(node.geometry)
+    }
+  }
+  return (): void => {
+    for (const geometry of marked) {
+      // Three frees only the buffers a geometry still has when disposed, and uploads the rest again.
+      geometry.dispose()
+      geometry.deleteAttribute('portraitArea')
+    }
+  }
+}
+
 // Dresses every skin mesh, or none. Returns what undoes it.
-function dressSkin(scene: Readonly<Pick<Scene, 'traverse'>>): () => void {
-  const made = new Map<MeshStandardMaterial, SkinMaterial>()
-  const worn: (readonly [Mesh, MeshStandardMaterial, SkinMaterial])[] = []
+function dressSkin(scene: Readonly<Pick<Scene, 'traverse' | 'updateMatrixWorld'>>): () => void {
+  const skin: Mesh[] = []
+  const eyes: Mesh[] = []
+  scene.updateMatrixWorld()
   scene.traverse((node: unknown) => {
-    if (node instanceof Mesh && isSkin(node.material)) {
-      const original = node.material
-      const material = made.get(original) ?? skinMaterial(original)
-      made.set(original, material)
-      worn.push([node, original, material])
+    if (isMesh(node) && isSkin(node.material)) {
+      skin.push(node)
+    } else if (named(node, eyeName)) {
+      eyes.push(node)
     }
   })
+  const areas = skinAreas(skin, eyes)
+  const made = new Map<MeshStandardMaterial, SkinMaterial>()
+  const worn: (readonly [Mesh, MeshStandardMaterial, SkinMaterial])[] = []
+  for (const mesh of skin) {
+    const original = mesh.material
+    if (isSkin(original)) {
+      const material = made.get(original) ?? skinMaterial(original, areas)
+      made.set(original, material)
+      worn.push([mesh, original, material])
+    }
+  }
   // Nothing changes until every material has built.
+  const unmark = mark(skin, areas.weights)
   for (const [mesh, , material] of worn) {
     mesh.material = material
   }
   return (): void => {
+    unmark()
     for (const [mesh, original] of worn) {
       mesh.material = original
     }
