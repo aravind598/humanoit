@@ -103,9 +103,9 @@ const extend = ({topology: {neighbors, offsets}}, known, detail) => {
   }
   return out
 }
-// The sheet as a scan, its lower lip lowered by the gap.
-/** @type {(gap: number) => {positions: Float32Array, triangles: Uint32Array}} */
-const scanWith = gap => {
+// The sheet as a scan, its lower lip lowered by the gap, with an optional tooth surface behind the lips.
+/** @type {(gap: number, teeth?: number) => {positions: Float32Array, triangles: Uint32Array}} */
+const scanWith = (gap, teeth) => {
   const positions = base.slice()
   for (const ring of grid) {
     for (const vertex of ring.slice(columns + 1)) {
@@ -113,19 +113,26 @@ const scanWith = gap => {
       positions[axes * vertex + 1] = (positions[axes * vertex + 1] ?? 0) - gap * (1 - u * u)
     }
   }
-  return {positions, triangles}
+  if (teeth === undefined) {
+    return {positions, triangles}
+  }
+  const slab = [-half, 0.6, -teeth, -half, -0.8, -teeth, half, 0.6, -teeth, half, -0.8, -teeth]
+  return {
+    positions: Float32Array.from([...positions, ...slab]),
+    triangles: Uint32Array.from([...triangles, ...[0, 1, 2, 2, 1, 3].map(corner => head + corner)])
+  }
 }
-/** @type {(gap: number) => {before: Float32Array, after: Float32Array}} */
-const run = gap => {
+/** @type {(gap: number, teeth?: number) => {before: Float32Array, after: Float32Array}} */
+const run = (gap, teeth) => {
   const after = new Float32Array(axes * head)
-  // Refinement noise: neighbouring lip points pulled to opposite lips.
+  // Refinement noise: both lips lifted, and neighbouring lip points pulled to opposite lips.
   for (const [order, vertex] of [...top, ...bottom].entries()) {
-    after[axes * vertex + 1] = (order % 2 ? 0.08 : -0.08) + (order < top.length ? 0.04 : -0.04)
+    after[axes * vertex + 1] = 0.1 + (order % 2 ? 0.08 : -0.08) + (order < top.length ? 0.04 : -0.04)
   }
   const before = after.slice()
   closeLips(
     body,
-    {target: scanWith(gap), weld: false},
+    {target: scanWith(gap, teeth), weld: false},
     () => base,
     new Float32Array(axes * head),
     after,
@@ -152,6 +159,7 @@ const check = (passed, message) => {
 
 const closed = run(0),
   open = run(0.3),
+  toothed = run(0.3, 0.06),
   outer = grid.at(-1) ?? []
 check(gapOf(closed.before) > 0.1 && jagOf(closed.before) > 0.1, 'the noise splits and roughens the lip line')
 check(gapOf(closed.after) < 0.005, 'closed lips meet')
@@ -160,6 +168,15 @@ check(
   open.after.every((value, index) => value === open.before[index]),
   'parted lips stay exactly as fitted'
 )
+check(
+  toothed.after.every((value, index) => value === toothed.before[index]),
+  'parted lips with teeth close behind stay exactly as fitted'
+)
+// The middle column of a ring in front of the seam, or behind it (negative).
+/** @type {(ring: number) => number} */
+const followed = ring => lift(closed.after, grid[rows + ring]?.[columns / 2] ?? 0)
+check(followed(1) > 0.05, 'the lip rim follows the seam')
+check(Math.abs(followed(-6) - 0.1) < 0.02, 'the mouth pocket follows the seam')
 check(
   outer.every(vertex =>
     [0, 1, 2].every(axis => closed.after[axes * vertex + axis] === closed.before[axes * vertex + axis])

@@ -30,17 +30,22 @@ type Paths = readonly (readonly number[])[]
 const axes = 3,
   // Welded head range; `presets.js` has it too but loads private tables.
   faceVertexCount = 24_049,
-  // Scan this far behind the seam counts as an open mouth.
-  behind = 0.3,
-  // The lips are parted if the scan is open over a taller stretch than this.
-  parted = 0.09,
+  // Scan this far behind the seam counts as an open mouth; teeth can sit just behind parted lips.
+  behind = 0.05,
+  // The lips are parted if the scan is open over a taller stretch than this. On the closed scans measured it
+  // stayed under 0.14, and with lips 2 mm apart it was 0.19 or more.
+  // ponytail: tuned on two MakeHuman heads; a noisier closed scan reads as parted and keeps its fit.
+  parted = 0.165,
+  // Corner to corner width of the fitted mouth that the ray lengths were measured at; they scale with it.
+  mouthWidth = 4.8,
   // Head vertices this near the seam move with it.
   rim = 0.3,
   // Spread along the lip line of the shared displacement.
   spread = 0.15,
-  // Rays start this far in front of the seam and scan this far above and below it, in these steps.
+  // Rays start this far in front of the seam and scan this far above and below the fitted lip line, in these
+  // steps.
   standOff = 3,
-  reach = 1,
+  reach = 0.3,
   step = 0.01,
   // Only the middle of the mouth is probed; the lips meet at the corners on any scan.
   middle = 0.75,
@@ -135,14 +140,17 @@ const axes = 3,
     forward.addScaledVector(side, -forward.dot(side)).normalize()
     const up = forward.clone().cross(side),
       back = forward.clone().negate(),
+      scale = left.distanceTo(right) / mouthWidth,
       probed = paths.flat().filter(vertex => Math.abs(across(body, vertex)) < middle * across(body, corner))
     return probed.some(vertex => {
       let run = 0
-      for (let height = -reach; height <= reach; height += step) {
-        const origin = at(vertex).addScaledVector(up, height).addScaledVector(forward, standOff),
+      for (let height = -reach * scale; height <= reach * scale; height += step * scale) {
+        const origin = at(vertex)
+            .addScaledVector(up, height)
+            .addScaledVector(forward, standOff * scale),
           hit = tree.raycastFirst(new Ray(origin, back), DoubleSide)
-        run = hit === null || hit.distance > standOff + behind ? run + step : none
-        if (run > parted) {
+        run = hit === null || hit.distance > (standOff + behind) * scale ? run + step * scale : none
+        if (run > parted * scale) {
           return true
         }
       }
