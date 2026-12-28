@@ -1,7 +1,7 @@
 import {checkWardrobeSize, wardrobeBudget} from './wardrobe-size.js'
 import {meshComparison, sameComparison} from './mesh-snapshot.js'
 import {normalizeWardrobe, packWardrobe, selectedGarment, setBaseCoverage} from './wardrobe.js'
-import {mapHeaderProblem} from './garment-image.ts'
+import {decodeGarmentImage, mapHeaderProblem, mapSizeProblem} from './garment-image.ts'
 import {checkRigidObject} from './project-geometry.js'
 
 // The wardrobe reader owns the packet format. These fields are used only after native validation.
@@ -75,6 +75,15 @@ const projectMesh = (item: View<Layer> | undefined): item is View<ProjectMesh> =
   return Boolean(item.geometry) && (item.type === 'projectProp' || item.type === 'projectGarment')
 }
 
+const embeddedMap = (map: string): readonly [header: string, binary: string] => {
+  const [header = '', payload = ''] = map.split(',')
+  try {
+    return [header, globalThis.atob(payload)]
+  } catch {
+    throw new PartReplacementError('Invalid garment image format.')
+  }
+}
+
 const packetMesh = (data: unknown): ProjectMesh => {
   const wardrobe: Wardrobe | undefined = normalizeWardrobe(data)
   if (!wardrobe) {
@@ -87,8 +96,8 @@ const packetMesh = (data: unknown): ProjectMesh => {
   // Check the deduplicated, active maps only. Opening an old project still uses the native reader.
   const maps: readonly string[] = packWardrobe(wardrobe)?.maps ?? []
   for (const map of maps) {
-    const [, payload = ''] = map.split(',')
-    const problem = mapHeaderProblem(globalThis.atob(payload), 'replacement', 0)
+    const [, binary] = embeddedMap(map)
+    const problem = mapHeaderProblem(binary, 'replacement', 0)
     if (problem !== undefined) {
       throw new PartReplacementError(problem)
     }
@@ -150,8 +159,29 @@ const replacementLayer = (target: unknown, incoming: unknown): Layer => {
   return rigidChecked(incoming)
 }
 
-const replacementFor = async (target: View<ProjectMesh>, file: Packet): Promise<Layer> =>
-  replacementLayer(target, await readMesh(file))
+const replacementFor = async (target: View<ProjectMesh>, file: Packet): Promise<Layer> => {
+  const next = replacementLayer(target, await readMesh(file))
+  // Node tools read the same packets without a DOM. The browser owns these temporary bitmaps.
+  if (typeof globalThis.createImageBitmap !== 'function' && !('document' in globalThis)) {
+    return next
+  }
+  // readMesh checked the headers. Decode one distinct map at a time on the detached layer.
+  // startReplacement rechecks the selected slot after this last await.
+  const maps: readonly string[] = packWardrobe({items: [next]})?.maps ?? []
+  await maps.reduce(async (previous: Readonly<Promise<void>>, map: string) => {
+    await previous
+    const [header, binary] = embeddedMap(map)
+    const result = await decodeGarmentImage(binary, header)
+    if (typeof result === 'string') {
+      throw new PartReplacementError(result)
+    }
+    const problem = mapSizeProblem(result.width, result.height, 'replacement', 0)
+    if (problem !== undefined) {
+      throw new PartReplacementError(problem)
+    }
+  }, Promise.resolve())
+  return next
+}
 
 const selection = (wardrobe: View<Wardrobe>): View<Layer> | undefined => {
   const selected: unknown = selectedGarment(wardrobe)

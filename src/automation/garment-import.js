@@ -1,7 +1,7 @@
 import {isKnownRefusal} from './garment-refusal.ts'
 import {addGarment,createWardrobe,normalizeWardrobe,packWardrobe} from '../clothing/wardrobe.js'
 import {checkWardrobeSize} from '../clothing/wardrobe-size.js'
-import {mapHeaderProblem, mapSizeProblem} from '../clothing/garment-image.ts'
+import {byteArray, decodeGarmentImage, mapHeaderProblem, mapSizeProblem} from '../clothing/garment-image.ts'
 import {garmentSlot} from '../clothing/definitions.js'
 import {materialFields} from '../clothing/shader-settings.js'
 import {readZmod} from '../clothing/wardrobe-zmod.js'
@@ -12,10 +12,9 @@ import {maxBytes} from './garment-import-protocol.js'
 import {versionOf} from './outfit.js'
 import {checkPattern} from './pattern.js'
 
-const emptyBudget = 0,
-  // Only the final chunk of one upload per editor grant can change the project.
-  // Keep byte buffers outside the undo history and never read paths.
-  transfers = new WeakMap()
+// Only the final chunk of one upload per editor grant can change the project.
+// Keep byte buffers outside the undo history and never read paths.
+const transfers = new WeakMap()
 export function discardUpload(transfer){transfers.delete(transfer)}
 export function collect(transfer,{s,origin},{version,format,id,region,chunk},mapKey){
   const {offset,data,final}=chunk
@@ -41,28 +40,17 @@ export function collect(transfer,{s,origin},{version,format,id,region,chunk},map
   return byteArray(binary)
 }
 
-function byteArray(binary){
-  const bytes=new Uint8Array(binary.length)
-  for(let i=0;i<bytes.length;i++)bytes[i]=binary.charCodeAt(i)
-  return bytes
-}
-
-export async function decodeMap(raw,header){
-  const mime=raw.startsWith('\x89PNG\r\n\x1a\n')?'png':raw.startsWith('\xff\xd8\xff')?'jpeg':
-    raw.startsWith('RIFF')&&raw.slice(8,12)==='WEBP'?'webp':null
-  if(!mime||header!==undefined&&header!=='data:image/'+mime+';base64')throw new CommandError('Invalid garment image format.')
-  const buffer=byteArray(raw)
-  if (typeof header !== 'string' && typeof raw === 'string') {
-    const problem = mapHeaderProblem(raw, 'standalone', emptyBudget)
-    if (problem !== undefined) {
-      throw new CommandError(problem)
-    }
+/**
+ * @param {string} raw - Binary image string returned by atob.
+ * @param {string} [header] - Declared media type of an embedded map.
+ * @returns {Promise<import('../clothing/garment-image.ts').DecodedMap>} Decoded dimensions in pixels.
+ */
+export async function decodeMap(raw, header) {
+  const result = await decodeGarmentImage(raw, header)
+  if (typeof result === 'string') {
+    throw new CommandError(result)
   }
-  const bitmap=await createImageBitmap(new Blob([buffer],{type:'image/'+mime})).catch(()=>null)
-  if(!bitmap)throw new CommandError('Could not decode a garment texture.')
-  const {width,height}=bitmap
-  bitmap.close()
-  return {width,height,mime}
+  return result
 }
 
 /**
