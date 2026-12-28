@@ -1,5 +1,6 @@
 import {CommandError} from './errors.js'
 import {availablePins,readPins} from '../conform/scan-pins.js'
+import {coverageNotes} from '../conform/scan-coverage.ts'
 import {commands} from './fit-protocol.js'
 
 const previews=new WeakMap()
@@ -44,7 +45,6 @@ async function fit(ctx,args,store,signal,progress){
     throw new CommandError('Invalid fit. Check the input coordinates and pose.')
   progress('Checking surface distances…')
   const q=await measureScan(result.reconstructedPositionsCm,target,signal,b.triangles)
-  const {coverageNotes}=await import('../conform/scan-coverage.ts')
   check(ctx,item,store,signal)
   const notes=coverageNotes(b,result,target,q),missed=notes.at(0)
   const report=commands.humanoit_fit_mesh.outputSchema.parse({

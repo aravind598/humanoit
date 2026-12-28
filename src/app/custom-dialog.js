@@ -8,7 +8,7 @@ import {Matrix4} from 'three'
 import './custom-mesh.css'
 import {commitConform,commitCustomBody} from '../conform/apply.js'
 import {readScan,measureScan} from '../conform/read-scan.js'
-import {coverageNotes,coverageLines} from '../conform/scan-coverage.ts'
+import {coverageLines,readyNotice,withCoverage} from '../conform/scan-coverage.ts'
 import {availablePins,readPins} from '../conform/scan-pins.js'
 import {buildTarget,registrationDefaults,demoScan,movePins} from '../conform/custom-target.js'
 import {fitCustom,alignCustomHead,refineCustom,releaseCustomFit,customKeypoints,customFaceCurves,customDefaults,refinementDefaults,faceDefaults} from '../conform/custom/index.js'
@@ -427,6 +427,7 @@ export async function customDialog(ctx,modal,first,example=false,variant='combin
     const stats=div('scan-stats',row('Initial RMS',d.initial.rmsMm),row('Fitted RMS',d.fit.rmsMm),
       row('Final RMS',d.reconstructed.rmsMm),d.keypoints?row('Landmark RMS',d.reconstructed.pinRmsMm):null)
     const reverse=q?.reverseGaps
+    const hints=coverageLines(s.distances)
     const pointSection=q?div('scan-stack',h('h3','',assembled?'Assembled head distances':'Independent distance check'),
       div('scan-stats',row('95th percentile',q.p95),row('Maximum',q.mm[q.worst]),
         line('Over 5 mm',span('scan-measure',count(q.above5)+' / '+count(q.count)))),
@@ -452,7 +453,7 @@ export async function customDialog(ctx,modal,first,example=false,variant='combin
     if(neck)neck.querySelector('input').onchange=redraw
     return [line(facePass()?'Head fit':'Body fit',span('scan-meta',d.iterations+' iterations · '+fmt(d.elapsedMs/1000,2)+' s')),
       stats,cameraReport(d),
-      coverageLines(s.distances).length>0&&div('scan-stack',info(coverageLines(s.distances).join(' '))),
+      hints.length>0&&div('scan-stack',info(hints.join(' '))),
       !!heldOut.length&&div('scan-stack',h('h3','',assembled?'Assembled contour check':'Fitted contour check'),
         div('scan-stats',heldOut.map(r=>line(r.view+' · '+curveLabel(r.name),span('scan-measure',r.rmsPixels==null?'Out of view':fmt(r.rmsPixels,2)+' px')))),
         info('RMS gaps in each locked view, measured both ways. These contours did not influence the fit.')),
@@ -479,10 +480,9 @@ export async function customDialog(ctx,modal,first,example=false,variant='combin
     try{q=await measureScan(result.reconstructedPositionsCm,s.target,task.signal,b.triangles)}catch{}
     if(measurement!==task||closed||result!==s.fit)return
     measurement=null;s.distances=q
-    const missed=coverageNotes(b,result,s.target,q).at(0)
+    s.distances=withCoverage(b,result,s.target,s.distances)
     if(!q)say('The fit is ready. The independent distance check could not run.',true)
-    else if(!s.pending&&!s.busy)say('Ready for review. '+count(q.above5)+' points are over 5 mm from the scan.')
-    if(missed!==undefined&&!s.pending&&!s.busy){say('Ready for review. '+missed)}
+    else if(!s.pending&&!s.busy){say(readyNotice(s.distances))}
     if(tab==='Review')redraw()
     else update()
   }

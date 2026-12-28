@@ -1,6 +1,6 @@
 import {BoxGeometry} from 'three'
 import {commands} from '../../src/automation/fit-protocol.js'
-import {coverageLines, coverageNotes} from '../../src/conform/scan-coverage.ts'
+import {coverageLines, coverageNotes, readyNotice, withCoverage} from '../../src/conform/scan-coverage.ts'
 import {scanDistance} from '../../src/conform/scan-error.js'
 
 /*
@@ -40,13 +40,14 @@ const joints = ['spine_01', 'thumb_03_l', 'thumb_03_r'],
     triangles: fit.triangles,
     weights: new Float32Array(fit.pieces.length).fill(1)
   },
-  /** @type {(boxes: readonly (readonly number[])[], variant?: string, skin?: unknown) => {notes: readonly string[], rms: number}} */
-  measured = (boxes, variant = 'combined', skin = body) => {
+  /** @type {(boxes: readonly (readonly number[])[], variant?: string, skin?: unknown, fitted?: Readonly<ArrayLike<number>>) => {notes: readonly string[], rms: number}} */
+  measured = (boxes, variant = 'combined', skin = body, fitted = fit.positions) => {
     const scan = joined(boxes),
       target = {positionsCm: scan.positions, triangles: scan.triangles, variant},
-      distances = scanDistance(fit.positions, target, fit.triangles)
+      positions = Float32Array.from(fitted),
+      distances = scanDistance(positions, target, fit.triangles)
     return {
-      notes: coverageNotes(skin, {reconstructedPositionsCm: fit.positions}, target, distances),
+      notes: coverageNotes(skin, {reconstructedPositionsCm: positions}, target, distances),
       rms: distances.rms
     }
   },
@@ -78,11 +79,53 @@ const joints = ['spine_01', 'thumb_03_l', 'thumb_03_r'],
   check(String(measured(longer, 'combined', inward).notes) === String(expected), 'Winding must not matter.')
 }
 
+// A collapsed digit can be inside out: its own winding must not hide the miss.
+{
+  const triangles = Uint32Array.from(fit.triangles)
+  for (let at = 0; at < triangles.length; at += 3) {
+    if (fit.pieces[triangles[at] ?? 0] === 1) {
+      triangles.subarray(at, at + 3).reverse()
+    }
+  }
+  const {notes} = measured(longer, 'combined', {...body, triangles})
+  check(String(notes) === String(expected), `An inside-out stub must be named: ${String(notes)}`)
+}
+
+// A tip pushed back into itself, past the base of its stub.
+{
+  const pushed = joined([torso, stub(1, -2, 1), stub(-1, 4, 1)]),
+    {notes} = measured([torso, stub(1, 5, 2), stub(-1, 4, 2)], 'combined', body, pushed.positions)
+  check(
+    String(notes) === 'Left thumb: up to 50 mm of the scan is not covered.',
+    `Pushed tip: ${String(notes)}`
+  )
+}
+
+// Scan surface between two parts, as with an arm folded beside the body, is outside the fit.
+check(String(measured([torso, [2, 2, 2, 24]]).notes).startsWith('Torso:'), 'Surface between parts is named.')
+
 check(measured([torso, stub(1, 4, 1), stub(-1, 4, 1)]).notes.length === 0, 'A covered scan shows nothing.')
-check(
-  measured([torso, [20, 20, 20]]).notes.length === 0,
-  'Surface inside the fit, such as a mouth cavity, shows nothing.'
-)
+check(measured([torso, [20, 20, 20]]).notes.length === 0, 'A fit larger than the scan shows nothing.')
+
+// An inner surface seen through a small opening, as through parted lips, is still inside.
+{
+  const open = joined([[40, 40, 40, 0, 8], stub(1, 4, 1), stub(-1, 4, 1)]),
+    scan = joined([
+      [40, 40, 40, 0, 8],
+      [6, 6, 6]
+    ]),
+    skin = {
+      jointIds: Uint16Array.from(open.pieces),
+      jointNames: joints,
+      offsets: Uint32Array.from({length: open.pieces.length + 1}, (_value, vertex) => vertex),
+      triangles: open.triangles.slice(6),
+      weights: new Float32Array(open.pieces.length).fill(1)
+    },
+    target = {positionsCm: scan.positions, triangles: scan.triangles, variant: 'combined'},
+    distances = scanDistance(open.positions, target, skin.triangles),
+    notes = coverageNotes(skin, {reconstructedPositionsCm: open.positions}, target, distances)
+  check(notes.length === 0, `A mouth cavity shows nothing: ${String(notes)}`)
+}
 check(measured([torso, stub(1, 5.9, 2), stub(-1, 4, 2)]).notes.length === 0, 'A gap of 19 mm shows nothing.')
 check(measured(longer, 'body').notes.length === 0, 'A body scan is not measured in reverse.')
 check(measured(longer, 'head').notes.length === 0, 'A separate head scan is not checked.')
@@ -90,6 +133,33 @@ check(measured(longer, 'head').notes.length === 0, 'A separate head scan is not 
 // Bad input gives no note rather than a failed fit.
 for (const skin of [undefined, {}, {...body, offsets: undefined}]) {
   check(measured(longer, 'combined', skin ?? {}).notes.length === 0, 'Missing skin data shows nothing.')
+}
+// A failing check leaves the fit alone.
+{
+  const broken = {
+    ...body,
+    get triangles() {
+      throw new Error('Synthetic failure.')
+    }
+  }
+  check(measured(longer, 'combined', broken).notes.length === 0, 'A throw must give no notes.')
+}
+// The stored copy keeps the measurement and the status keeps its count.
+{
+  const distances = {above5: 7},
+    stored = withCoverage(body, {}, {}, distances)
+  check(
+    String(Object.keys(distances)) === 'above5' && String(Object.keys(stored)) === 'above5,coverageNotes',
+    'Measured distances stay as they were.'
+  )
+  /** @type {unknown} */
+  const unmeasured = null
+  check(withCoverage(body, {}, {}, unmeasured) === unmeasured, 'A failed measurement stays failed.')
+  check(
+    readyNotice({above5: 1234, coverageNotes: expected}) ===
+      `Ready for review. 1,234 points are over 5 mm from the scan. ${String(expected[0])}`,
+    'The status keeps the count and adds the first warning.'
+  )
 }
 check(coverageLines(undefined).length === 0 && coverageLines({coverageNotes: []}).length === 0, 'No notes.')
 

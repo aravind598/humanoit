@@ -1,4 +1,4 @@
-import {BufferAttribute, BufferGeometry, Triangle, Vector3} from 'three'
+import {BufferAttribute, BufferGeometry, DoubleSide, Ray, Vector3} from 'three'
 import {MeshBVH} from 'three-mesh-bvh'
 
 /*
@@ -23,8 +23,21 @@ const axes = 3,
   limitMm = 20,
   mostNotes = 8,
   none = 0,
-  noteLength = 120,
   sampleLimit = 8192,
+  /*
+   * A point is outside the fit when this many of the slightly skewed rays from it leave without a hit. A
+   * collapsed digit can be inside out, so triangle winding cannot tell; an opening such as parted lips
+   * lets out at most one.
+   */
+  escapes = 2,
+  rays: readonly (readonly [number, number, number])[] = [
+    [1, 0.13, 0.07],
+    [-1, 0.11, -0.05],
+    [0.09, 1, 0.15],
+    [-0.07, -1, 0.12],
+    [0.14, -0.06, 1],
+    [-0.12, 0.08, -1]
+  ],
   // The first matching joint name prefix names the region.
   regions: readonly (readonly [string, string])[] = [
     ['^thumb', 'thumb'],
@@ -74,25 +87,15 @@ const axes = 3,
     return side === '' ? `${region.slice(none, 1).toUpperCase()}${region.slice(1)}` : `${side}${region}`
   },
   // Used scan vertices thinned evenly, always with the farthest one already measured.
-  samples = (triangles: Numbers, worst: unknown): number[] => {
-    const used = [...new Set(Array.from(triangles))],
-      stride = Math.ceil(used.length / (sampleLimit - 1)),
-      ids = used.filter((_vertex, order) => order % stride === none)
-    return typeof worst === 'number' ? [...ids, worst] : ids
-  },
-  // Negative when the triangles face inward, so that outside still means away from the body.
-  facing = ({positions, triangles}: Skin): number => {
-    const first = new Vector3(),
-      second = new Vector3(),
-      third = new Vector3()
-    let volume = none
-    for (let at = none; at < triangles.length; at += axes) {
-      first.fromArray(positions, (triangles[at] ?? none) * axes)
-      second.fromArray(positions, (triangles[at + 1] ?? none) * axes)
-      third.fromArray(positions, (triangles[at + 2] ?? none) * axes)
-      volume += first.dot(second.cross(third))
+  samples = (triangles: Numbers, vertexCount: number, worst: unknown): number[] => {
+    const used = new Uint8Array(vertexCount)
+    for (let corner = none; corner < triangles.length; corner += 1) {
+      used[triangles[corner] ?? none] = 1
     }
-    return Math.sign(volume)
+    const found = [...used.keys()].filter(vertex => used[vertex] === 1),
+      stride = Math.ceil(found.length / (sampleLimit - 1)),
+      ids = found.filter((_vertex, order) => order % stride === none)
+    return typeof worst === 'number' ? [...ids, worst] : ids
   },
   // The farthest uncovered millimetres per region.
   uncovered = (skin: Skin, scan: Numbers, ids: readonly number[]): Map<string, number> => {
@@ -103,28 +106,33 @@ const axes = 3,
           .setIndex(new BufferAttribute(Uint32Array.from(triangles), 1)),
         {indirect: true}
       ),
-      face = new Triangle(),
       hit = {distance: none, faceIndex: none, point: new Vector3()},
-      normal = new Vector3(),
-      outward = facing(skin),
       point = new Vector3(),
-      worst = new Map<string, number>()
+      ray = new Ray(),
+      worst = new Map<string, number>(),
+      isOutside = (): boolean => {
+        ray.origin.copy(point)
+        return (
+          rays.filter(([x, y, z]: readonly [number, number, number]) => {
+            ray.direction.set(x, y, z).normalize()
+            return !tree.raycastFirst(ray, DoubleSide)
+          }).length >= escapes
+        )
+      }
     for (const id of ids) {
-      if (tree.closestPointToPoint(point.fromArray(scan, id * axes), hit) && hit.distance * 10 > limitMm) {
-        const corners = [none, 1, 2].map(corner => triangles[hit.faceIndex * axes + corner] ?? none)
-        face.a.fromArray(positions, (corners[0] ?? none) * axes)
-        face.b.fromArray(positions, (corners[1] ?? none) * axes)
-        face.c.fromArray(positions, (corners[2] ?? none) * axes)
-        // Surface inside the fit, such as a mouth cavity, is not missed coverage.
-        if (face.getNormal(normal).dot(point.sub(hit.point)) * outward > none) {
-          const spot = new Vector3(),
-            distanceTo = (vertex: number): number =>
-              spot.fromArray(positions, vertex * axes).distanceToSquared(hit.point),
-            nearest = [...corners]
-          nearest.sort((one, other) => distanceTo(one) - distanceTo(other))
-          const region = regionOf(skin, nearest[0] ?? none)
-          worst.set(region, Math.max(worst.get(region) ?? none, hit.distance * 10))
-        }
+      // Surface inside the fit, such as a mouth cavity, is not missed coverage.
+      if (
+        tree.closestPointToPoint(point.fromArray(scan, id * axes), hit) &&
+        hit.distance * 10 > limitMm &&
+        isOutside()
+      ) {
+        const corners = [none, 1, 2].map(corner => triangles[hit.faceIndex * axes + corner] ?? none),
+          spot = new Vector3(),
+          distanceTo = (vertex: number): number =>
+            spot.fromArray(positions, vertex * axes).distanceToSquared(hit.point)
+        corners.sort((one, other) => distanceTo(one) - distanceTo(other))
+        const region = regionOf(skin, corners[0] ?? none)
+        worst.set(region, Math.max(worst.get(region) ?? none, hit.distance * 10))
       }
     }
     return worst
@@ -134,8 +142,9 @@ const axes = 3,
     found.sort((one: readonly [string, number], other: readonly [string, number]) => other[1] - one[1])
     return found
       .slice(none, mostNotes)
-      .map(([region, mm]: readonly [string, number]) =>
-        `${region}: up to ${String(Math.round(mm))} mm of the scan is not covered.`.slice(none, noteLength)
+      .map(
+        ([region, mm]: readonly [string, number]) =>
+          `${region}: up to ${String(Math.round(mm))} mm of the scan is not covered.`
       )
   },
   noteList = (body: unknown, fit: unknown, target: unknown, distances: Fields): readonly string[] => {
@@ -149,11 +158,14 @@ const axes = 3,
       isList(triangles) &&
       isFields(reverseGaps) &&
       Number(reverseGaps.maxMm) > limitMm
-      ? worstFirst(uncovered(skin, positionsCm, samples(triangles, worstScanIndex)))
+      ? worstFirst(
+          uncovered(skin, positionsCm, samples(triangles, positionsCm.length / axes, worstScanIndex))
+        )
       : []
   },
   /**
-   * Name the fitted regions that leave scan surface uncovered and keep the notes on the distances.
+   * Name the fitted regions that leave scan surface uncovered. A failure here must not lose a good fit,
+   * so it is logged and gives no notes.
    * @param {unknown} body - Fitted body with triangles and sparse skin weights.
    * @param {unknown} fit - Fit result with reconstructedPositionsCm.
    * @param {unknown} target - Scan target with variant, positionsCm and triangles.
@@ -161,19 +173,33 @@ const axes = 3,
    * @returns {readonly string[]} One warning per region, worst first; none when covered or unmeasured.
    */
   coverageNotes = (body: unknown, fit: unknown, target: unknown, distances: unknown): readonly string[] => {
-    if (!isFields(distances)) {
+    try {
+      return isFields(distances) ? noteList(body, fit, target, distances) : []
+    } catch (error) {
+      globalThis.console.warn('The scan coverage check failed.', error)
       return []
     }
-    const notes = noteList(body, fit, target, distances)
-    Object.assign(distances, {coverageNotes: notes})
-    return notes
   },
+  // A copy with the notes, typed as what came in; a failed measurement passes through.
+  withCoverage = <Measured>(body: unknown, fit: unknown, target: unknown, distances: Measured): Measured =>
+    isFields(distances)
+      ? {...distances, coverageNotes: coverageNotes(body, fit, target, distances)}
+      : distances,
   /** @type {(distances: unknown) => readonly string[]} - Review lines for notes kept on distances. */
   coverageLines = (distances: unknown): readonly string[] => {
     const notes: unknown = isFields(distances) ? distances.coverageNotes : undefined
     return Array.isArray(notes) && notes.length > none
-      ? [...notes.map(String), 'Hair, clothing, a stand or inner surfaces can also cause this.']
+      ? [
+          ...notes.map(String),
+          'Measured at 100% Body delta. Hair, clothing, a stand or inner surfaces can also cause this.'
+        ]
       : []
+  },
+  /** @type {(distances: unknown) => string} - The status once distances are measured. */
+  readyNotice = (distances: unknown): string => {
+    const {above5, coverageNotes: notes} = isFields(distances) ? distances : {},
+      text = `Ready for review. ${Number(above5).toLocaleString('en-US')} points are over 5 mm from the scan.`
+    return Array.isArray(notes) && notes.length > none ? `${text} ${String(notes[0])}` : text
   }
 
-export {coverageLines, coverageNotes}
+export {coverageLines, coverageNotes, readyNotice, withCoverage}
