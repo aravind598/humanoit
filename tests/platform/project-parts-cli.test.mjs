@@ -1415,6 +1415,91 @@ try {
       assert.deepEqual([drifted.openEdges, drifted.pieces[0]], [0, restPiece])
     }
 
+    // Welding vertices 0 and 3 exposes a cut in a malformed, initially closed remainder.
+    // There was no opposite rim to measure against, even though the nearby corners are 0.001 mm apart.
+    {
+      const closed = reshaped(rest, () => ({
+          indices: list('0 1 2 0 1 3 0 3 1 0 2 3 0 3 2 1 2 4 1 4 2'),
+          positions: list('0 0 0 30 0 0 0 30 0 0 0 0.005 30 30 0'),
+          uv: list('0 0 1 0 0 1 0 0 1 1')
+        })),
+        patch = reshaped(part, () => ({
+          indices: list('0 1 4 3 4 2'),
+          positions: list('0 0 0 30.001 0 0 0 30.001 0 0 0 0.005 100 100 0'),
+          uv: list('0 0 1 0 0 1 0 0 1 1')
+        })),
+        before = globalThis.structuredClone([closed, patch])
+      await assert.rejects(
+        join(closed, patch),
+        /2 in the remainder, 4 in the part\. Largest distance: Infinity mm/u
+      )
+      assert.deepEqual([closed, patch], before)
+    }
+
+    // Inside the search cube, but farther than the 0.01 mm snap radius along the diagonal.
+    {
+      const diagonal = nudged(nudged(part, 250, 1, 0.008), 250, 2, 0.008)
+      await assert.rejects(join(rest, diagonal), /Largest distance: 0\.011 mm/u)
+    }
+
+    // Two corners are 0.014 mm apart. The patch vertex at x = 0 is exactly between them.
+    // The first remainder corner wins the tie, even though its x is larger.
+    {
+      const base = reshaped(rest, () => ({
+          indices: list('0 2 1'),
+          positions: list('0.007 0 0 -0.007 0 0 30 20 0'),
+          uv: list('0 0 1 0 0 1')
+        })),
+        cap = reshaped(part, () => ({
+          indices: list('0 1 3 0 3 2 1 2 3'),
+          positions: list('0 0 0 -0.007 0 0 30 20 0 0 0 30'),
+          uv: list('0 0 1 0 0 1 1 1')
+        })),
+        joined = await join(base, cap)
+      assert.deepEqual(joined.pieces[0], base.geometry.parts[0])
+      assert.deepEqual(joined.pieces[1]?.positions, list('0.007 0 0 -0.007 0 0 30 20 0 0 0 30'))
+      assert.equal(joined.openEdges, 0)
+    }
+
+    // Both sides need measuring. Only the denser rim has vertices between the shared corners.
+    {
+      /** @type {(mesh: Readonly<Mesh>, count: number, height: number, gap?: number) => Mesh} */
+      const cone = (mesh, count, height, gap = 0) =>
+        reshaped(mesh, () => {
+          const radiusMm = 41,
+            steps = Array.from({length: count}, (_value, at) => at),
+            rim = steps.flatMap(step => {
+              const angle = (step * 2 * Math.PI) / count
+              return [radiusMm * Math.cos(angle), radiusMm * Math.sin(angle), gap]
+            })
+          return {
+            indices: steps.flatMap(step => {
+              const next = ((step + 1) % count) + 1
+              return height > 0 ? [0, step + 1, next] : [0, next, step + 1]
+            }),
+            positions: [0, 0, height, ...rim],
+            uv: Array.from({length: (count + 1) * 2}, () => 0)
+          }
+        })
+      // Radius 41 mm. The midpoint to its nearest corner is 2 × 41 × sin(π/32).
+      await assert.rejects(
+        join(cone(rest, 16, -12), cone(part, 32, 12)),
+        /16 in the remainder, 32 in the part\. Largest distance: 8\.037 mm/u
+      )
+      await assert.rejects(
+        join(cone(rest, 32, -12), cone(part, 16, 12)),
+        /32 in the remainder, 16 in the part\. Largest distance: 8\.037 mm/u
+      )
+      const lower = cone(rest, 512, -12)
+      await assert.rejects(
+        join(lower, cone(part, 512, 12, 0.025)),
+        /512 in the remainder, 512 in the part\. Largest distance: 0\.025 mm/u
+      )
+      const result = await join(lower, cone(part, 512, 12, 0.009))
+      assert.equal(result.openEdges, 0)
+      assert.deepEqual(result.pieces[0], lower.geometry.parts[0])
+    }
+
     // Only the whole surface's own openings may stay open, on either side of the cut.
     await Promise.all(
       [
