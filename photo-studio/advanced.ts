@@ -149,6 +149,10 @@ export class StudioTracer extends WebGPUPathTracer {
     }
   }
 
+  public resize(px: number): void {
+    this.#renderer.setSize(px, px)
+  }
+
   /** @returns {Promise<void>} Resolves once the submitted GPU work is done. */
   public async idle(): Promise<void> {
     await MotionBudget.queue(this.#renderer.backend).onSubmittedWorkDone()
