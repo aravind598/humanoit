@@ -1,45 +1,57 @@
 /*
- * Small pure parts of the Unreal Engine 5.9 body import.
+ * The layer framing of an Unreal Engine 5.9 MetaHuman body file (#406). DNA 2.8
+ * adds two layers to the nine of 2.5. Both held the same bytes in every body
+ * checked and their meaning is unknown, so anything else is refused rather than
+ * dropped unread. Kept free of imports: the DNA reader uses it.
  */
+interface Layer {
+  revision: unknown
+  payload: Uint8Array
+}
 
-/*
- * The two layers an Unreal Engine 5.9 body adds to DNA 2.8 (#406). Identical in
- * every body checked. Their meaning is unknown, so any other content is refused
- * rather than dropped unread. Kept free of imports: the DNA reader uses it.
- */
-const EXTRA = new Map([
+// The two layers 2.8 adds, both revision 1.0.
+const ADDED = new Map([
   ['mlbe', new Uint8Array(20)],
   ['dsce', Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0)]
 ])
+const REVISION = 0x1_00_00
+// The layers of 2.5, whose revisions the importer checks itself.
+const BASE = ['desc', 'defn', 'bhvr', 'geom', 'mlbh', 'rbfb', 'rbfe', 'jbmd', 'twsw']
 
-const payloadOf = (layers: unknown, key: string): unknown => {
+const isLayer = (value: unknown): value is Layer =>
+  typeof value === 'object' &&
+  value !== null &&
+  'revision' in value &&
+  'payload' in value &&
+  value.payload instanceof Uint8Array
+
+/** The stored layer itself, so that a caller can replace its payload. */
+const layerOf = (layers: unknown, key: string): Layer | null => {
   if (!(layers instanceof Map)) {
     return null
   }
-  const layer: unknown = layers.get(key)
-  if (typeof layer === 'object' && layer !== null && 'payload' in layer) {
-    return layer.payload
+  const value: unknown = layers.get(key)
+  if (isLayer(value)) {
+    return value
   }
   return null
 }
 
-/** Whether the layers carry exactly the 2.8 additions of a 5.9 body. */
+/** Whether the layers are exactly the eleven of a 5.9 body. */
 const isBodyLayout = (layers: unknown): boolean => {
-  for (const key of EXTRA.keys()) {
-    const found = payloadOf(layers, key)
-    const expected = EXTRA.get(key)
-    if (!(found instanceof Uint8Array) || found.join(',') !== expected?.join(',')) {
+  if (!(layers instanceof Map) || layers.size !== BASE.length + ADDED.size) {
+    return false
+  }
+  if (!BASE.every(key => layers.has(key))) {
+    return false
+  }
+  for (const key of ADDED.keys()) {
+    const found = layerOf(layers, key)
+    if (found?.revision !== REVISION || found.payload.join(',') !== ADDED.get(key)?.join(',')) {
       return false
     }
   }
   return true
 }
 
-const bytesOf = (value: unknown): Uint8Array => {
-  if (!(value instanceof Uint8Array)) {
-    throw new TypeError('Body DNA · Invalid layer data.')
-  }
-  return value
-}
-
-export {bytesOf, isBodyLayout}
+export {isBodyLayout, layerOf}

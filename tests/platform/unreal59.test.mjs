@@ -1,7 +1,7 @@
 // Synthetic bytes only. No Epic file or value is used here.
 import {directory} from '../../src/dna/format.js'
-import {isBodyLayout} from '../../src/dna/unreal59-layout.ts'
-import {isBodySolvers, useTemplatePose} from '../../src/dna/unreal59.ts'
+import {isBodyLayout, layerOf} from '../../src/dna/unreal59-layout.ts'
+import {isBodySolvers, solverPrint, useTemplatePose} from '../../src/dna/unreal59.ts'
 
 /** @type {(ok: boolean, message: string) => void} */
 const check = (ok, message) => {
@@ -50,37 +50,94 @@ const container = (minor, extra) => {
   for (const key of Object.keys(sections)) {
     const bytes = join([Reflect.get(sections, key)])
     payloads.push(bytes)
-    table.push(text(key), words([0x1_00_01, offset, bytes.length]))
+    const revision = key === 'mlbe' || key === 'dsce' ? 0x1_00_00 : 0x1_00_01
+    table.push(text(key), words([revision, offset, bytes.length]))
     offset += bytes.length
   }
   const header = join([text('DNA'), Uint8Array.of(0, 2, 0, minor), words([count])])
   return join([header, ...table, ...payloads])
 }
 
-// Only the checked 2.8 layout is read.
+// The eleven layers of a 5.9 body, and nothing else.
+const nine = {jbmd: empty, mlbh: empty, rbfb: words([7]), rbfe: empty, twsw: empty}
+const added = {dsce: flags, mlbe: empty}
 check(directory(container(5, {})).version === '2.5', 'A 2.5 file must open.')
-const body = directory(container(8, {dsce: flags, mlbe: empty}))
+const body = directory(container(8, {...nine, ...added}))
 check(body.version === '2.8' && isBodyLayout(body.layers), 'The checked 2.8 layout must open.')
-for (const extra of [{}, {mlbe: empty}, {dsce: flags, mlbe: empty.map(() => 1)}]) {
+const others = [
+  {},
+  nine,
+  {...nine, mlbe: empty},
+  {...nine, ...added, mlbe: empty.map(() => 1)},
+  {...nine, ...added, more: empty},
+  {...added, jbmd: empty, mlbh: empty, rbfb: empty, rbfe: empty, twsx: empty}
+]
+for (const extra of others) {
   check(
     refuses(() => directory(container(8, extra)), 'Unrecognised 2.8 layout'),
     'Another 2.8 layout must be refused.'
   )
 }
+const revised = new Map([...body.layers, ['mlbe', {revision: 0x1_00_01, payload: empty}]])
+check(!isBodyLayout(revised), 'Another revision must be refused.')
 check(
-  refuses(() => directory(container(7, {dsce: flags, mlbe: empty})), 'Received 2.7'),
+  refuses(() => directory(container(7, {...nine, ...added})), 'Received 2.7'),
   'Another version must be refused.'
 )
 
-// Any other file never reaches the solver hash and keeps its own pose data.
-const stranger = new Map([['rbfb', {payload: empty}]])
-const checkStranger = async () => {
-  const solvers = await isBodySolvers(stranger)
-  check(!solvers, 'A file without the 5.9 layers is not a 5.9 body.')
-  await useTemplatePose(stranger, {rbfb: flags})
-  check(stranger.get('rbfb')?.payload === empty, 'A file that is not 5.9 keeps its own pose data.')
+// The rig's weight table is private, so the test clears the first four bytes instead.
+/** @typedef {(row: number, column: number, at: number) => void} Clear */
+/** @type {(bytes: unknown, clear: Clear) => void} */
+const clearFirst = (_bytes, clear) => {
+  clear(0, 0, 0)
 }
-checkStranger().catch((/** @type {unknown} */ error) => {
+const groups = async () => {
+  const visit = await Promise.resolve(clearFirst)
+  return visit
+}
+const template = words([9])
+const assembly = async () => {
+  const table = await Promise.resolve({rbfb: template})
+  return table
+}
+
+/** @type {(change: Readonly<Record<string, unknown>>) => ReturnType<typeof directory>} */
+const variant = change => directory(container(8, {...nine, ...added, bhvr: words([1, 2]), ...change}))
+
+/** @type {(layers: unknown) => unknown} */
+const poseOf = layers => layerOf(layers, 'rbfb')?.payload
+
+/** @type {(pin: string, change: Readonly<Record<string, unknown>>) => Promise<void>} */
+const checkRefused = async (pin, change) => {
+  const changed = variant(change)
+  const recognised = await isBodySolvers(changed.layers, pin, groups)
+  check(!recognised, 'A changed solver byte must be refused.')
+  const before = poseOf(changed.layers)
+  await useTemplatePose(changed, assembly, pin, groups)
+  check(poseOf(changed.layers) === before, 'A refused file keeps its own pose data.')
+}
+
+const checkSolvers = async () => {
+  const pin = await solverPrint(variant({}).layers, groups)
+  const reweighted = await isBodySolvers(variant({bhvr: words([5, 2])}).layers, pin, groups)
+  check(reweighted, 'Weights may differ.')
+  await checkRefused(pin, {bhvr: words([1, 3])})
+  await checkRefused(pin, {rbfb: words([8])})
+  const older = variant({})
+  const own = poseOf(older.layers)
+  await useTemplatePose({version: '2.5', layers: older.layers}, assembly, pin, groups)
+  check(poseOf(older.layers) === own, 'Only a 2.8 file has its pose data replaced.')
+  const matching = variant({})
+  await useTemplatePose(matching, assembly, pin, groups)
+  check(poseOf(matching.layers) === template, 'A 5.9 body takes the template pose data.')
+  const missing = async () => {
+    await Promise.resolve()
+    throw new Error('unavailable')
+  }
+  const message = await useTemplatePose(variant({}), missing, pin, groups).catch(String)
+  check(String(message).includes('this browser build'), 'A build without the template must refuse.')
+}
+checkSolvers().catch((/** @type {unknown} */ error) => {
   globalThis.console.error(error)
   globalThis.process.exitCode = 1
 })

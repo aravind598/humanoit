@@ -62,6 +62,7 @@ export async function importBodyDNA(b,file,{headOptions}={}){
   const bytes=await fileBytes(file)
   const {version,layers}=directory(bytes)
   const desc=descriptor(layers.get('desc').payload)
+  await useTemplatePose({version,layers},assembly)
   const local=import.meta.env?.HUMANOIT_PROFILE_ONLY
   const schema=local?await import('./import-layout.js'):await assembly()
   const fixed=layers.get('defn').payload.length===19828?await fixedIdentity(layers,schema):null
@@ -69,7 +70,6 @@ export async function importBodyDNA(b,file,{headOptions}={}){
   const rig=readDefinition(b,layers.get('defn').payload,table,fixed)
   const {variant}=rig
   let posed=false
-  await useTemplatePose(layers,table)
   if(!fixed)for(const key of ['mlbh','rbfb','rbfe','jbmd','twsw']){
     const layer=layers.get(key)
     requireDNA(layer?.revision===table.parts[key],'Expected matching MetaHuman body solvers.')

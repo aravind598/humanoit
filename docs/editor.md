@@ -264,10 +264,10 @@ For more, see [voice, portrait hair and solver setup](companion.md#optional-mode
 
 ## Unreal Engine 5.9 bodies
 
-**Open → Import file** reads the body `.dna` file that Unreal Engine 5.9 exports, in the one layout checked so far. Body files are DNA 2.8; a different 2.8 layout is refused. Head files from 5.9 are not supported yet.
+In the development server (`npx vite`), **Open → Import file** reads the body `.dna` file that Unreal Engine 5.9 exports, in the one layout checked so far. The web build refuses it, including the editor that `npm run dev` starts and the hosted site: it does not include the pose data needed. Body files are DNA 2.8; a different 2.8 layout is refused. Head files from 5.9 are not supported yet.
 
 - The shape is imported. Skin and everything on it are Humanoit's own.
 - The pose correction data is taken from Humanoit's template; the file's differs by under 0.04 degrees.
 - Saving keeps the original file. Exporting DNA writes 2.5.
 
-Checked with six stock characters between 159 and 192 cm.
+Checked with six stock characters between 158 and 192 cm.

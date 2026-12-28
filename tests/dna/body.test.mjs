@@ -153,3 +153,16 @@ test('Float32 swing and weighted quaternion corrections match the native ankle a
     for(let i=0;i<3;i++)assert.ok(Math.abs(1000*d[9*id+i]-10*native[i])<.001,name+' translation')
   }
 })
+// Unreal's own file is private, so this case runs only where a developer points at one.
+const unreal = globalThis.process.env['HUMANOIT_UNREAL59_BODY'] ?? ''
+test('an Unreal 5.9 body imports, exports as 2.5 and re-imports', {skip: unreal === ''}, async () => {
+  const {readFile} = globalThis.process.getBuiltinModule('node:fs/promises')
+  const source = new Uint8Array(await readFile(unreal))
+  assert.equal(directory(source).version, '2.8')
+  const bytes = await exportBodyDNA(b, calculate({...b, ...(await importBodyDNA(b, source))}, state), {
+    variant: 'body',
+  })
+  assert.equal(directory(bytes).version, '2.5')
+  assert.ok(equalBytes(layer(bytes, 'rbfb'), layer(Reflect.get(clips, 'body'), 'rbfb')))
+  await assert.doesNotReject(importBodyDNA(b, bytes))
+}).catch(String)

@@ -5046,7 +5046,7 @@
   "Expected a valid GLB 2.0 file.": "需要有效的 GLB 2.0 文件。",
   "Expected all eight face LODs.": "需要全部八个面部 LOD。",
   "Expected centimetres, degrees and Y-up coordinates.": "需要以厘米、度和 Y 轴向上为单位的坐标。",
-  "Expected MetaHuman body DNA 2.5. Received": "需要 MetaHuman 身体 DNA 2.5。实际收到",
+  "Expected MetaHuman body DNA 2.5 or 2.8. Received": "需要 MetaHuman 身体 DNA 2.5 或 2.8。实际收到",
   "Expression applied to the face": "表情已应用到面部",
   "External projects open as copies": "外部项目以副本方式打开",
   "Extra oil across the forehead and nose.": "额头和鼻子上额外的油脂。",

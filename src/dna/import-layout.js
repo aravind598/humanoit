@@ -3,7 +3,6 @@
 // Mutable positions, joints, normals and skin still go through the DNA readers.
 import {Reader,requireDNA,directory,fileBytes} from './format.js'
 import {fingerprint} from '../state/source.js'
-import {isBodySolvers} from './unreal59.ts'
 
 const definitions={
   combined:['1081e1e0211a56dbd24c086047a516118162ec126c6a9dd10a76875332088bc2','f5acb80b6eb68809f6935065bbe4d7f315a3e6cd0683548a2064a2be89c0e0e0'],
@@ -60,7 +59,7 @@ async function solvers(layers,face){
   }
   const hash=await digest(await Promise.all(keys.map(k=>span(t[k]))))
   requireDNA(hash===(face?'ba13570702773d1cb1eaff0ee21f59891314a57618a07744b45c8b7ddf1ee22a':
-    '406d65dfef88e69f6ce52c36d025fecc6b84622bf9795cb45c3caa4e57998015')||await isBodySolvers(layers),'Incompatible character solvers.')
+    '406d65dfef88e69f6ce52c36d025fecc6b84622bf9795cb45c3caa4e57998015'),'Incompatible character solvers.')
   t.bhvr=layers.get('bhvr').payload
   return t
 }
