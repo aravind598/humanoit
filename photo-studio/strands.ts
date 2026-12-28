@@ -89,7 +89,9 @@ function widened(source: unknown): MeshStandardNodeMaterial {
   const spread = float(pixels).div(width.max(least)).clamp(1, widest)
   // Only sideways on screen, so a widened hair keeps its depth and does not sink into the skin.
   material.vertexNode = clip.add(vec4(across.mul(spread.sub(1)), 0, 0))
-  material.opacityNode = materialOpacity.div(varying(spread))
+  // With 4x smoothing a pixel only partly covered can be shaded outside its triangle, where an
+  // interpolated value runs past its ends. So divide at the vertices and clamp what arrives.
+  material.opacityNode = materialOpacity.mul(varying(spread.reciprocal()).clamp(0, 1))
   return material
 }
 

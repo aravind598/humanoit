@@ -1191,6 +1191,19 @@ function hairs(name, width = 0.0002, swapped = false, transparent = true) {
   return new Mesh(ribbon(width, swapped), new MeshStandardMaterial({name, transparent, opacity: 0.8}))
 }
 
+/**
+ * A named part of a shader node.
+ * @param {unknown} node
+ * @param {string} name
+ * @returns {unknown}
+ */
+function part(node, name) {
+  if (typeof node !== 'object' || node === null) {
+    throw new TypeError('Expected a shader node')
+  }
+  return Reflect.get(node, name)
+}
+
 await test('brow and lash ribbons are widened and restored exactly', t => {
   const brows = hairs('Eyebrows')
   const lashes = new Mesh(ribbon(), new MeshPhysicalMaterial({name: 'Lashes', transparent: true}))
@@ -1203,6 +1216,10 @@ await test('brow and lash ribbons are widened and restored exactly', t => {
   assert.ok(wide instanceof MeshStandardNodeMaterial && lashed instanceof MeshPhysicalNodeMaterial)
   assert.deepEqual([wide.opacity, wide.transparent, lashed.specularIntensity], [0.8, true, 0.04])
   assert.ok(wide.vertexNode && wide.opacityNode)
+  // The thinning is clamped, or a partly covered pixel can extrapolate it into a black dot.
+  const factor = part(wide.opacityNode, 'bNode')
+  assert.equal(part(factor, 'method'), 'clamp')
+  assert.equal(part(part(factor, 'aNode'), 'isVaryingNode'), true)
   // Each edge is offset from the centre line by half the width, away from the other.
   const offsets = brows.geometry.getAttribute('strandHalf')
   assert.ok(Math.abs(offsets.getX(0) + 0.0001) < 1e-9 && offsets.getX(1) === -offsets.getX(0))
