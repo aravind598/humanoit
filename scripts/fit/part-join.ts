@@ -147,6 +147,14 @@ const digits = 3,
     }
     return point => same.get(point) ?? point
   },
+  validateEdgeUses = (joined: readonly Edge[]): void => {
+    if (joined.some(edge => total(edge) > sides)) {
+      throw new Error('More than two triangles would share an edge. The joined mesh is not manifold.')
+    }
+    if (joined.some(edge => edge.uses.includes(sides))) {
+      throw new Error('Two triangles walk a shared edge the same way. Make every face point outward.')
+    }
+  },
   matchOf = (
     kept: readonly Piece[],
     moved: readonly Piece[],
@@ -174,16 +182,16 @@ const digits = 3,
     // Nearby open points of the whole surface merge too, or noise only it holds would excuse a real hole.
     const open = pointsOf(exact.left),
       centres = open.map(point => place(point)),
-      near = pointsOf(own).filter(point => nearest(place(point), centres).distance <= tolerance)
-    return compare(weld([...open, ...near]))
+      near = pointsOf(own).filter(point => nearest(place(point), centres).distance <= tolerance),
+      rounded = compare(weld([...open, ...near]))
+    if (rounded.cut && rounded.unmatched.length === 0) {
+      // Rounding can hide a thin triangle. Its exact edges still go into the saved packet.
+      validateEdgeUses(exact.joined)
+    }
+    return rounded
   },
   validateJoined = (joined: readonly Edge[], kept: readonly Piece[], moved: readonly Piece[]): void => {
-    if (joined.some(edge => total(edge) > sides)) {
-      throw new Error('More than two triangles would share an edge. The joined mesh is not manifold.')
-    }
-    if (joined.some(edge => edge.uses.includes(sides))) {
-      throw new Error('Two triangles walk a shared edge the same way. Make every face point outward.')
-    }
+    validateEdgeUses(joined)
     // Opposite copies pair every edge but cannot enclose the rebuilt surface.
     const remainderFaces = new Set(triangleKeys(kept))
     for (const face of triangleKeys(moved)) {
