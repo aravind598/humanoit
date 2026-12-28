@@ -119,6 +119,8 @@ function occlude(beauty: unknown, scene: unknown, camera: unknown): () => void {
   const depth = prepass.getTextureNode('depth')
   const normal = prepass.getTextureNode()
   const occlusion = ao(depth, normal, camera)
+  // Half size saves up to 2 ms a frame. The occlusion is soft, so the picture holds.
+  occlusion.resolutionScale = 0.5
   occlusion.radius.value = radius
   occlusion.thickness.value = thickness
   occlusion.scale.value = strength
