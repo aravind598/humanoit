@@ -1,12 +1,23 @@
 import {
+  attachmentPlacement,
   attachmentSource,
+  hasSurfaceAttachment,
+  isSurfaceAttachmentRelated,
   readSurfaceAttachment,
   verifySurfaceAttachment
 } from '../../src/clothing/surface-attachment.ts'
 import {PartReplacementError, importAction, startReplacement} from '../../src/clothing/project-parts.ts'
-import {normalizeWardrobe, packWardrobe, removeGarment} from '../../src/clothing/wardrobe.js'
+import {
+  createGarment,
+  duplicateGarment,
+  normalizeWardrobe,
+  packWardrobe,
+  removeGarment,
+  resetGarment
+} from '../../src/clothing/wardrobe.js'
 import OutfitMesh from '../../src/automation/outfit-mesh.ts'
 import assert from 'node:assert/strict'
+import {linearPng} from '../../src/platform/linear-png.js'
 import {commands} from '../../src/automation/outfit-protocol.js'
 import {permission} from '../../src/automation/protocol.js'
 import {templateOptions} from '../clothing/project-geometry-fixture.mjs'
@@ -75,6 +86,34 @@ await test('replace just the inner prop, keeping slot identity and fit through r
   assert.deepEqual(normalizeWardrobe(packWardrobe(next)), next)
 })
 
+const renderLimit = 512
+const beyondLimit = renderLimit + 1
+/**
+ * @param {number} width - Width in pixels.
+ * @param {number} height - Height in pixels.
+ * @returns {File} A real embedded PNG, small enough to pass the byte budget.
+ */
+const paintedMesh = (width, height) => {
+  const png = linearPng(new Uint8Array(width * height), width, height)
+  const paint = globalThis.structuredClone(source)
+  paint.regions.piece.material.colorMap = `data:image/png;base64,${globalThis.btoa(String.fromCodePoint(...png))}`
+  return packet([paint])
+}
+
+await test('refuse a replacement that cannot render before touching the selected layer', async () => {
+  const original = outfit(stored)
+  const before = globalThis.structuredClone(original)
+  const apply = startReplacement(original)
+  const commit = () => {
+    assert.fail('An oversized map must not create an undo step')
+  }
+  await assert.rejects(apply(paintedMesh(beyondLimit, 1), commit), /512 px/u)
+  await assert.rejects(apply(paintedMesh(1, beyondLimit), commit), /512 px/u)
+  assert.deepEqual(original, before)
+  const result = await apply(paintedMesh(renderLimit, renderLimit))
+  assert.deepEqual(normalizeWardrobe(packWardrobe(result)), result)
+})
+
 await test('a fitted garment keeps the worn base coverage and takes the new dye', async () => {
   const update = globalThis.structuredClone(sleeve)
   update.baseCoverage = 'bottom'
@@ -86,6 +125,107 @@ await test('a fitted garment keeps the worn base coverage and takes the new dye'
   assert.equal(committed, true)
   update.baseCoverage = sleeve.baseCoverage
   assert.deepEqual(next, outfit(update))
+})
+
+await test('shared paint, whole defaults and unused metadata are independent of a renamed part', async () => {
+  const replace = startReplacement(outfit(stored))
+  const shared = {...geometry, parts: [triangle, triangle]}
+  const regions = {...source.regions, unused: {material}}
+  const next = await replace(packet([{...source, geometry: shared, regions}]))
+  const painted = {...stored, geometry: shared, regions: {...stored.regions, ...source.regions}}
+  assert.deepEqual(normalizeWardrobe(packWardrobe(next)), outfit(painted))
+
+  const changed = {...geometry, parts: [triangle, {...triangle, region: 'patch'}]}
+  const renamed = {...source, geometry: changed}
+  const metadata = {...source.regions, note: {name: 'Label'}, whole: {material}}
+  const unpainted = await replace(packet([{...renamed, regions: metadata}]))
+  const expected = {...stored, geometry: changed, regions: {...source.regions, whole: {fit, material}}}
+  assert.deepEqual(unpainted, outfit(expected))
+
+  const zfab = /** @type {const} */ ({
+    name: 'Plain',
+    values: {fBuK: 1, fBvK: 1, fDensity: 1, fFriction: 1, fHK: 1, fSuK: 1, fSvK: 1, fThickness: 1}
+  })
+  const finishes = /** @type {const} */ ([{material: {color: '#875432'}}, {fabric: 'woven'}, {zfab}])
+  await Promise.all(
+    finishes.map(async prior => {
+      const unmatched = {...source.regions, old: prior, patch: {name: 'Label'}}
+      await assert.rejects(replace(packet([{...renamed, regions: unmatched}])), {
+        name: 'PartReplacementError',
+        message:
+          'Check geometry.parts[1].region. Match its key in regions or remove the unused finish, then retry.'
+      })
+    })
+  )
+})
+
+await test('only a native finish can satisfy a replacement or strand paint at an unused key', async () => {
+  const changed = {...geometry, parts: [{...triangle, region: 'patch'}]}
+  const renamed = {...source, geometry: changed}
+  const original = outfit(stored)
+  const before = globalThis.structuredClone(original)
+  const replace = startReplacement(original)
+  const refused = () => assert.fail('ignored metadata cannot authorize an edit')
+  const ignored = /** @type {const} */ ([
+    {fabric: ''},
+    {fabric: 'cotton'},
+    {material: {name: 'Patch'}},
+    {material: {shader: 'custom'}},
+    {material: {color: 'not a tint'}},
+    {material: {colorMap: null}}
+  ])
+  await Promise.all(
+    ignored.map(async annotation => {
+      const regions = {...source.regions, patch: annotation}
+      await assert.rejects(replace(packet([{...renamed, regions}]), refused), /geometry\.parts\[0\]\.region/u)
+      const unpainted = {...renamed, regions: {unused: annotation}}
+      const defaultSlot = {...stored, geometry: changed}
+      assert.deepEqual(await replace(packet([unpainted])), outfit(defaultSlot))
+    })
+  )
+  assert.deepEqual(original, before)
+
+  // A malformed live zfab is a native error before any region matching can run.
+  const invalid = {...renamed, regions: {patch: {zfab: {name: 'Label'}}}}
+  await assert.rejects(replace(packet([invalid]), refused), /unsupported .zfab/u)
+
+  const defaults = /** @type {const} */ ([
+    {fabric: 'woven'},
+    {material: {color: '#3c3230'}},
+    {material: {colorMap: ''}},
+    {material: {shader: 'woven'}}
+  ])
+  await Promise.all(
+    defaults.map(async patch => {
+      const regions = {...source.regions, patch}
+      const accepted = await replace(packet([{...renamed, regions}]))
+      assert.deepEqual(normalizeWardrobe(packWardrobe(accepted)), accepted)
+    })
+  )
+})
+
+await test('a renamed mesh region must not strand the original finish', async () => {
+  const original = outfit(stored)
+  const before = globalThis.structuredClone(original)
+  const replace = startReplacement(original)
+  const patch = {...triangle, region: 'patch'}
+  const changed = {...geometry, parts: [patch]}
+  const renamed = {...source, geometry: changed}
+  const refused = () => assert.fail('A stranded finish must not create an undo step')
+  await assert.rejects(replace(packet([renamed]), refused), /geometry\.parts\[0\]\.region/u)
+  assert.deepEqual(original, before)
+
+  const corrected = {...renamed, regions: {patch: {material}}}
+  const next = await replace(packet([corrected]))
+  const fitted = {...stored, geometry: changed, regions: {...stored.regions, ...corrected.regions}}
+  assert.deepEqual(normalizeWardrobe(packWardrobe(next)), outfit(fitted))
+  assert.equal(next.items[0], original.items[0])
+
+  // The saved-project reader and a deliberately unpainted region still use the native defaults.
+  const omitted = {...renamed, regions: {}}
+  const defaultSlot = {...stored, geometry: changed}
+  assert.deepEqual(await replace(packet([omitted])), outfit(defaultSlot))
+  assert.deepEqual(outfit(renamed), outfit(omitted))
 })
 
 await test('reject malformed, empty, extra and incompatible layers without changing the outfit', async () => {
@@ -223,6 +363,107 @@ await test('a stale ID cannot authorize a swap through the native first-layer fa
   live.selected = 'missing'
   await assert.rejects(replace(packet([source])), /mesh changed/iu)
   assert.throws(() => startReplacement(live), PartReplacementError)
+})
+
+await test('Clothing checks declared formats and readable pixels before acknowledging a replacement', async () => {
+  const wardrobe = outfit(stored)
+  const before = globalThis.structuredClone(wardrobe)
+  /** @type {string[]} */
+  const errors = []
+  const editor = {
+    clothing: {showOutfit: () => assert.fail('changed outfit')},
+    edit: () => assert.fail('wrote history'),
+    /** @param {unknown} reason - The editor must get a fixed error without private file data. */
+    error: reason => {
+      assert.ok(reason instanceof PartReplacementError)
+      errors.push(reason.message)
+    },
+    notify: () => assert.fail('false success'),
+    s: {engine: 'epic', wardrobe},
+    tab: 'Clothing'
+  }
+  const original = Reflect.get(globalThis, 'createImageBitmap')
+  let decodes = 0
+  Reflect.set(globalThis, 'createImageBitmap', async () => {
+    decodes += 1
+    await Promise.resolve()
+    throw new Error('private decoder detail')
+  })
+  try {
+    const mislabeled = globalThis.structuredClone(source)
+    mislabeled.regions.piece.material.colorMap = colorMap.replace('image/png', 'image/jpeg')
+    const wrongFormat = importAction(editor, async () => {
+      await Promise.resolve()
+      return packet([mislabeled])
+    })
+    assert.ok(wrongFormat !== false)
+    await wrongFormat.run()
+    assert.deepEqual(errors, ['Invalid garment image format.'])
+    assert.equal(decodes, 0)
+    const badPadding = globalThis.structuredClone(source)
+    badPadding.regions.piece.material.colorMap = 'data:image/png;base64,A'
+    await assert.rejects(startReplacement(wardrobe)(packet([badPadding])), {
+      message: 'Invalid garment image format.',
+      name: 'PartReplacementError'
+    })
+    const corrupt = importAction(editor, async () => {
+      await Promise.resolve()
+      return packet([source])
+    })
+    assert.ok(corrupt !== false)
+    await corrupt.run()
+    assert.deepEqual(errors, ['Invalid garment image format.', 'Could not decode a garment texture.'])
+    assert.equal(decodes, 1)
+    assert.deepEqual(wardrobe, before)
+  } finally {
+    Reflect.set(globalThis, 'createImageBitmap', original)
+  }
+})
+
+await test('release shared bitmaps before accepting, refusing or abandoning a changed slot', async () => {
+  const {items, version} = outfit(stored)
+  const live = {items, selected: stored.id, version}
+  const shared = packet([{...source, regions: {...source.regions, whole: {material}}}])
+  const original = Reflect.get(globalThis, 'createImageBitmap')
+  const counts = {closed: 0, decoded: 0}
+  let width = 1
+  let switchSlot = false
+  const refused = () => assert.fail('Invalid or stale decoded data cannot create an edit')
+  Reflect.set(globalThis, 'createImageBitmap', async () => {
+    counts.decoded += 1
+    await Promise.resolve()
+    if (switchSlot) {
+      live.selected = sibling.id
+    }
+    return {
+      close: () => {
+        counts.closed += 1
+      },
+      height: 1,
+      width
+    }
+  })
+  try {
+    const apply = startReplacement(live)
+    await assert.rejects(apply(paintedMesh(beyondLimit, 1), refused), /512 px/u)
+    assert.deepEqual(counts, {closed: 0, decoded: 0})
+    const accepted = await apply(shared)
+    assert.deepEqual(packWardrobe(accepted)?.maps, [colorMap])
+    assert.deepEqual(counts, {closed: 1, decoded: 1})
+
+    width = beyondLimit
+    await assert.rejects(apply(shared, refused), /512 px/u)
+    assert.deepEqual(counts, {closed: 2, decoded: 2})
+
+    width = 1
+    switchSlot = true
+    await assert.rejects(apply(shared, refused), /mesh changed/iu)
+    assert.deepEqual(counts, {closed: 3, decoded: 3})
+    assert.deepEqual(live.items, outfit(stored).items)
+    assert.equal(live.selected, sibling.id)
+  } finally {
+    Reflect.set(globalThis, 'createImageBitmap', original)
+  }
 })
 
 await test('cancel and late project changes leave editor history untouched', async () => {
@@ -556,4 +797,167 @@ await test('unbound wardrobe v1/v2 packing and reopen remain byte-stable; bound 
       }),
     /unsupported wardrobe version/iu
   )
+})
+
+// Use the same original panel/badge fixture, with a third unrelated layer as a negative control.
+const unrelatedId = 'guard-unrelated',
+  wardrobeRefusal = /surface attachment|surface-linked/iu,
+  guardFixture = () =>
+    attachmentFixtureFrom({
+      version: 1,
+      items: [attachmentParent, attachmentChild, {id: unrelatedId, type: 'shirt'}],
+      selected: attachmentChild.id
+    }),
+  /** @type {(marker:unknown)=>ReturnType<typeof guardFixture>} */
+  stagedAttachment = marker => {
+    const fixture = guardFixture()
+    Reflect.set(fixture.child, 'surfaceAttachment', marker)
+    return fixture
+  },
+  /** @type {(item:unknown)=>string} */
+  copiedId = item => {
+    assert.ok(typeof item === 'object' && item !== null && 'id' in item && typeof item.id === 'string')
+    return item.id
+  }
+
+await test('legacy and standalone imports refuse any explicit attachment marker instead of silently dropping it', async () => {
+  const {record} = await attachmentRecordFor()
+  for (const surfaceAttachment of [record, null, undefined, {}]) {
+    const linked = {...attachmentChild, surfaceAttachment}
+    assert.throws(() => normalizeWardrobe({version: 1, items: [attachmentParent, linked]}), wardrobeRefusal)
+    assert.throws(() => normalizeWardrobe({version: 2, items: [attachmentParent, linked]}), wardrobeRefusal)
+    assert.throws(() => normalizeWardrobe({version: 1, items: [linked]}), wardrobeRefusal)
+    assert.throws(() => createGarment(attachmentChild.type, linked), wardrobeRefusal)
+  }
+})
+
+await test('disabled attachment packing cannot silently produce a legacy or orphan archive', async () => {
+  const {record} = await attachmentRecordFor(),
+    {wardrobe, child} = stagedAttachment(record),
+    prior = JSON.stringify(wardrobe)
+  assert.throws(() => packWardrobe(wardrobe), wardrobeRefusal)
+  assert.throws(() => packWardrobe({items: [child], selected: attachmentChild.id}), wardrobeRefusal)
+  assert.equal(JSON.stringify(wardrobe), prior)
+})
+
+await test('related remove, duplicate and reset refuse before any state write, unrelated edits remain usable', async () => {
+  const {record} = await attachmentRecordFor(),
+    {wardrobe, items} = stagedAttachment(record),
+    prior = JSON.stringify(wardrobe)
+  for (const id of [attachmentParent.id, attachmentChild.id]) {
+    for (const edit of [removeGarment, duplicateGarment, resetGarment]) {
+      assert.throws(() => edit(wardrobe, id), wardrobeRefusal)
+      assert.equal(JSON.stringify(wardrobe), prior)
+    }
+  }
+  const linkedPrior = JSON.stringify(items.slice(0, 2)),
+    copy = copiedId(duplicateGarment(wardrobe, unrelatedId))
+  resetGarment(wardrobe, unrelatedId)
+  removeGarment(wardrobe, copy)
+  removeGarment(wardrobe, unrelatedId)
+  assert.equal(JSON.stringify(items), linkedPrior)
+})
+
+await test('legacy unbound packing and edits remain available with no version promotion', () => {
+  const {wardrobe, items} = guardFixture(),
+    packed = packWardrobe(wardrobe)
+  assert.equal(packed?.version, 1)
+  assert.deepEqual(normalizeWardrobe(packed), wardrobe)
+  const copy = copiedId(duplicateGarment(wardrobe, attachmentChild.id))
+  resetGarment(wardrobe, attachmentChild.id)
+  removeGarment(wardrobe, copy)
+  removeGarment(wardrobe, attachmentParent.id)
+  assert.equal(items.length, 2)
+})
+
+await test('own malformed markers guard the related ID without restricting unrelated edits', () => {
+  for (const marker of [null, undefined, {}]) {
+    const {wardrobe, items} = stagedAttachment(marker)
+    assert.equal(
+      items.some(item => hasSurfaceAttachment(item)),
+      true
+    )
+    assert.equal(isSurfaceAttachmentRelated(items, attachmentChild.id), true)
+    assert.equal(isSurfaceAttachmentRelated(items, attachmentParent.id), false)
+    assert.equal(isSurfaceAttachmentRelated(items, unrelatedId), false)
+    assert.throws(() => removeGarment(wardrobe, attachmentChild.id), wardrobeRefusal)
+    assert.throws(() => packWardrobe(wardrobe), wardrobeRefusal)
+    removeGarment(wardrobe, unrelatedId)
+  }
+  const {wardrobe} = stagedAttachment({owner: attachmentParent.id})
+  assert.throws(() => resetGarment(wardrobe, attachmentParent.id), wardrobeRefusal)
+})
+
+await test('checked synchronous placement is the same canonical source as the async digest', async () => {
+  const {parent, child} = attachmentFixture(),
+    initial = attachmentPlacement(child),
+    expected = await attachmentSource(child),
+    bytes = new globalThis.TextEncoder().encode(initial),
+    hash = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+  assert.equal(
+    Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join(''),
+    expected
+  )
+  assert.equal(attachmentPlacement({...child, name: 'cosmetic change'}), initial)
+  assert.notEqual(attachmentPlacement({...child, id: 'replacement'}), initial)
+  assert.throws(
+    () => attachmentPlacement({...parent, surfaceAttachment: undefined}),
+    /parent must be a flexible project garment/u
+  )
+})
+
+await test('native guard rejects an own non-enumerable marker before the accessory options spread', () => {
+  const options = Object.defineProperty({}, 'surfaceAttachment', {value: null})
+  assert.throws(() => createGarment('accessory', options), wardrobeRefusal)
+})
+
+await test('effective inherited collection and identity cannot bypass refusal of own markers', async () => {
+  const {record} = await attachmentRecordFor(),
+    {wardrobe} = stagedAttachment(record),
+    /** @type {unknown} */
+    inherited = Object.create(wardrobe)
+  assert.throws(() => packWardrobe(inherited), wardrobeRefusal)
+  assert.throws(() => removeGarment(inherited, attachmentParent.id), wardrobeRefusal)
+  const fresh = stagedAttachment(record),
+    before = JSON.stringify(fresh.wardrobe)
+  Object.setPrototypeOf(fresh.child, {id: attachmentChild.id})
+  Reflect.deleteProperty(fresh.child, 'id')
+  const withoutOwnId = JSON.stringify(fresh.wardrobe)
+  assert.notEqual(withoutOwnId, before)
+  for (const edit of [removeGarment, duplicateGarment, resetGarment]) {
+    assert.throws(() => edit(fresh.wardrobe, attachmentChild.id), wardrobeRefusal)
+    assert.equal(JSON.stringify(fresh.wardrobe), withoutOwnId)
+  }
+})
+
+await test('canonical codec refuses inherited required fields and guard refuses inherited owner of own marker', async () => {
+  const {record} = await attachmentRecordFor(),
+    {owner, ...rest} = record,
+    /** @type {unknown} */
+    inheritedOwner = Object.assign(Object.create({owner}), rest),
+    /** @type {unknown} */
+    inheritedDigest = Object.assign(Object.create({parent: record.source.parent}), {
+      child: record.source.child
+    }),
+    /** @type {unknown} */
+    inheritedRotation = Object.assign(Object.create({rotation: record.restOffset.rotation}), {
+      translation: record.restOffset.translation
+    })
+  assert.throws(() => readSurfaceAttachment(inheritedOwner), /Invalid surface attachment/u)
+  assert.throws(
+    () => readSurfaceAttachment({...record, source: inheritedDigest}),
+    /Invalid surface attachment/u
+  )
+  assert.throws(
+    () => readSurfaceAttachment({...record, restOffset: inheritedRotation}),
+    /Invalid surface attachment/u
+  )
+  const inheritedSite = [...record.sites]
+  Object.setPrototypeOf(inheritedSite, {1: record.sites[1]})
+  Reflect.deleteProperty(inheritedSite, '1')
+  assert.throws(() => readSurfaceAttachment({...record, sites: inheritedSite}), /Invalid surface attachment/u)
+  const accessorOwner = Object.defineProperty({...record}, 'owner', {get: () => record.owner})
+  assert.throws(() => readSurfaceAttachment(accessorOwner), /Invalid surface attachment/u)
+  const {wardrobe} = stagedAttachment(inheritedOwner)
+  assert.throws(() => removeGarment(wardrobe, attachmentParent.id), wardrobeRefusal)
 })

@@ -17,6 +17,12 @@ Start with `node photo-studio/start.mjs`. Open http://127.0.0.1:5952/editor in a
 2. Drag to orbit. Release to progressively trace 48 samples at 512 or 1024 pixels. Choose **Portrait** or **Full figure** to reset the view, then **Save preview** for a PNG. The viewer does not save or modify the project. Photo Studio opens in the editor tab. Close it with the header button or **Escape** and reopen to refresh the snapshot. If a still is open, Escape dismisses the still first.
 3. The embedded GLB stays in browser memory for preview. There is no external render service. If WebGPU fails, return to the editor and choose **Viewport image**. A still needs an initialized preview.
 
+## Portrait look
+
+Tick **Portrait look** in the normal view for a real-time studio portrait. It is unticked each time the viewer opens. It lights the pose with the editor's Portrait study lamps (key, fill, edge, back and sky/ground ambient, half a stop darker), uses a 20 degree lens from further back for the same framing, and smooths edges with 4x sampling. There are no cast shadows, and materials are unchanged. The picture is drawn once per change at screen density, between the chosen size and 1536 px. **Save preview** writes a PNG at the chosen size.
+
+Fitted hair with an anisotropic highlight is drawn without that highlight, which these lamps would turn into white and grey patches. Turning on **Advanced RT** or live reflections unticks the box first, and the OptiX still is disabled while it is ticked. Untick to get the classic lamps, 31 degree camera, output size and progressive still back.
+
 ## Advanced RT
 
 In **Export → Photo Studio**, Classic opens first. Select **Advanced RT** for soft portrait lighting and path-traced orbit. Choose **Neon** for colored side lighting. Adjust the rotation or key size, then release to refine. **Reset lights** restores Soft portrait, 0° and 100%. Turn Advanced RT off for Classic, live reflections or an available local still. These preview settings last only for this viewer session. No additional installation is needed.

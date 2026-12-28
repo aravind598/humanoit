@@ -1,4 +1,5 @@
 import {garmentInfo} from '../studio/garment-meshes.js'
+import {surfacePreview} from './surface-preview.ts'
 import {prepareLibrary} from './library-prepare.js'
 import {garmentTests} from './garment-tests.js'
 import {confirmResetTests} from './reset-dialog.js'
@@ -64,6 +65,7 @@ export function clothingWorkspace(ctx){
   let bake,previewGroup,garmentDrag,publication
   let gripTime=0
   const animatedMeshes=new Map()
+  const attachments = surfacePreview()
   const movingTest=()=>!!ctx.motion.clothing&&!!previewGroup&&!publication
   // The previous preview group is detached by onFrame, after body contact.
   // Decide the next contact source from the clock, never from that old group.
@@ -336,7 +338,7 @@ export function clothingWorkspace(ctx){
       let r=records.get(item.id)
       // Only a tested layer replaces its cached draw. Leave every other
       // garment on the exact motion bake, including its original drape.
-      if(animated&&!animatedMeshes.has(item.id)&&surfaceFamily(item)!=='jewelry'){
+      if (animated && attachments.skipLive(item, animatedMeshes)) {
         if(r)r.instance.group.visible=false
         continue
       }
@@ -428,7 +430,7 @@ export function clothingWorkspace(ctx){
     }
   }
   function detachPreview(){
-    for(const mesh of animatedMeshes.values())mesh.visible=true
+    attachments.clear()
     animatedMeshes.clear()
     gripTime=0
     previewGroup?.removeFromParent();previewGroup=null
@@ -467,12 +469,13 @@ export function clothingWorkspace(ctx){
           const id=mesh.userData.previewGarmentId
           if(!damageRegions(preview.items.find(i=>i.id===id)).length)continue
           animatedMeshes.set(id,mesh)
-          mesh.visible=false
+          attachments.hideForTest(mesh)
         }
         stage.figure.group.add(previewGroup)
       }
     }
     if(preview){
+      attachments.update(ctx, preview)
       resting.stop()
       previewGroup.visible=look.clothing!==false
       if(movingTest())updateGrip(frame,look)
@@ -830,6 +833,9 @@ export function clothingWorkspace(ctx){
       cancelBake();resting.schedule();ctx.panel(true)
     },
     restStatus(id){
+      if (attachments.unavailable(id)) {
+        return 'Attachment unavailable in cached motion'
+      }
       const instance=records.get(id)?.instance,rest=instance?.rest
       if(rest&&instance.pinIndices().length)return 'Pinned'
       if(rest?.needed&&!canAutoFit(records.get(id).item))return 'Companion'

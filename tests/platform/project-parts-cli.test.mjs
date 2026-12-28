@@ -1350,6 +1350,21 @@ try {
     const [restPiece] = rest.geometry.parts
     assert.ok(restPiece)
 
+    // An external edit can rename a part without moving the authored finish to the new key.
+    {
+      const changed = reshaped(part, () => ({region: 'patch'})),
+        original = JSON.stringify({items: [changed], version: 1}),
+        input = `${scratch}/renamed.garment.json`,
+        destination = `${scratch}/renamed-output.garment.json`
+      await writeFile(input, original)
+      const result = run([files.rest, 'join', input, 'head', 'Joined', destination])
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /geometry\.parts\[0\]\.region/u)
+      assert.equal(result.stdout, '')
+      await assert.rejects(stat(destination), {code: 'ENOENT'})
+      assert.equal(await readFile(input, 'utf8'), original)
+    }
+
     // The command: a changed interior leaves an exact remainder and two materials.
     const rebuilt = `${scratch}/rebuilt.garment.json`,
       output = `${scratch}/changed.garment.json`
@@ -1413,6 +1428,91 @@ try {
       assert.deepEqual(triangleSet(same.pieces), triangleSet(whole.geometry.parts))
       assert.equal(same.openEdges, 0)
       assert.deepEqual([drifted.openEdges, drifted.pieces[0]], [0, restPiece])
+    }
+
+    // Welding vertices 0 and 3 exposes a cut in a malformed, initially closed remainder.
+    // There was no opposite rim to measure against, even though the nearby corners are 0.001 mm apart.
+    {
+      const closed = reshaped(rest, () => ({
+          indices: list('0 1 2 0 1 3 0 3 1 0 2 3 0 3 2 1 2 4 1 4 2'),
+          positions: list('0 0 0 30 0 0 0 30 0 0 0 0.005 30 30 0'),
+          uv: list('0 0 1 0 0 1 0 0 1 1')
+        })),
+        patch = reshaped(part, () => ({
+          indices: list('0 1 4 3 4 2'),
+          positions: list('0 0 0 30.001 0 0 0 30.001 0 0 0 0.005 100 100 0'),
+          uv: list('0 0 1 0 0 1 0 0 1 1')
+        })),
+        before = globalThis.structuredClone([closed, patch])
+      await assert.rejects(
+        join(closed, patch),
+        /2 in the remainder, 4 in the part\. Largest distance: Infinity mm/u
+      )
+      assert.deepEqual([closed, patch], before)
+    }
+
+    // Inside the search cube, but farther than the 0.01 mm snap radius along the diagonal.
+    {
+      const diagonal = nudged(nudged(part, 250, 1, 0.008), 250, 2, 0.008)
+      await assert.rejects(join(rest, diagonal), /Largest distance: 0\.011 mm/u)
+    }
+
+    // Two corners are 0.014 mm apart. The patch vertex at x = 0 is exactly between them.
+    // The first remainder corner wins the tie, even though its x is larger.
+    {
+      const base = reshaped(rest, () => ({
+          indices: list('0 2 1'),
+          positions: list('0.007 0 0 -0.007 0 0 30 20 0'),
+          uv: list('0 0 1 0 0 1')
+        })),
+        cap = reshaped(part, () => ({
+          indices: list('0 1 3 0 3 2 1 2 3'),
+          positions: list('0 0 0 -0.007 0 0 30 20 0 0 0 30'),
+          uv: list('0 0 1 0 0 1 1 1')
+        })),
+        joined = await join(base, cap)
+      assert.deepEqual(joined.pieces[0], base.geometry.parts[0])
+      assert.deepEqual(joined.pieces[1]?.positions, list('0.007 0 0 -0.007 0 0 30 20 0 0 0 30'))
+      assert.equal(joined.openEdges, 0)
+    }
+
+    // Both sides need measuring. Only the denser rim has vertices between the shared corners.
+    {
+      /** @type {(mesh: Readonly<Mesh>, count: number, height: number, gap?: number) => Mesh} */
+      const cone = (mesh, count, height, gap = 0) =>
+        reshaped(mesh, () => {
+          const radiusMm = 41,
+            steps = Array.from({length: count}, (_value, at) => at),
+            rim = steps.flatMap(step => {
+              const angle = (step * 2 * Math.PI) / count
+              return [radiusMm * Math.cos(angle), radiusMm * Math.sin(angle), gap]
+            })
+          return {
+            indices: steps.flatMap(step => {
+              const next = ((step + 1) % count) + 1
+              return height > 0 ? [0, step + 1, next] : [0, next, step + 1]
+            }),
+            positions: [0, 0, height, ...rim],
+            uv: Array.from({length: (count + 1) * 2}, () => 0)
+          }
+        })
+      // Radius 41 mm. The midpoint to its nearest corner is 2 × 41 × sin(π/32).
+      await assert.rejects(
+        join(cone(rest, 16, -12), cone(part, 32, 12)),
+        /16 in the remainder, 32 in the part\. Largest distance: 8\.037 mm/u
+      )
+      await assert.rejects(
+        join(cone(rest, 32, -12), cone(part, 16, 12)),
+        /32 in the remainder, 16 in the part\. Largest distance: 8\.037 mm/u
+      )
+      const lower = cone(rest, 512, -12)
+      await assert.rejects(
+        join(lower, cone(part, 512, 12, 0.025)),
+        /512 in the remainder, 512 in the part\. Largest distance: 0\.025 mm/u
+      )
+      const result = await join(lower, cone(part, 512, 12, 0.009))
+      assert.equal(result.openEdges, 0)
+      assert.deepEqual(result.pieces[0], lower.geometry.parts[0])
     }
 
     // Only the whole surface's own openings may stay open, on either side of the cut.
@@ -1796,6 +1896,164 @@ try {
       )
     )
     assert.deepEqual([...(await readFile(unit))], [...triangles], 'source unchanged')
+  }
+  // A source over the packet budget exports a side within it. An output over the budget writes nothing.
+  {
+    const id = 'node:0/primitive:0',
+      /**
+       * An isolated triangle, then a closed fan of segments faces, under a mirrored and moved node.
+       * @type {(segments: number, repeat?: number) => Readonly<{bytes: Readonly<Uint8Array>, corners: readonly number[], points: Readonly<ArrayLike<number>>, uvs: Readonly<ArrayLike<number>>}>}
+       */
+      dense = (segments, repeat = 0) => {
+        const points = Float32Array.from([
+            0.2,
+            0,
+            0,
+            0.22,
+            0,
+            0,
+            0.2,
+            0.02,
+            0,
+            0,
+            0,
+            0,
+            ...Array.from({length: segments}, (_value, at) => {
+              const angle = (at / segments) * Math.PI * 2
+              return [Math.cos(angle) * 0.1, Math.sin(angle) * 0.1, 0]
+            }).flat()
+          ]),
+          count = points.length / 3,
+          uvs = Float32Array.from({length: count * 2}, (_value, at) => (at % 2 ? 0.5 : at / 2 / count)),
+          fan = Array.from({length: segments}, (_value, at) => [3, 4 + at, 4 + ((at + 1) % segments)]).flat(),
+          faces = repeat ? Array.from({length: repeat}, () => [0, 1, 2]).flat() : [0, 1, 2, ...fan],
+          corners = new Uint32Array(faces),
+          stream = new Uint8Array([
+            ...new Uint8Array(points.buffer),
+            ...new Uint8Array(uvs.buffer),
+            ...new Uint8Array(corners.buffer)
+          ]),
+          first = points.byteLength,
+          second = uvs.byteLength,
+          third = corners.byteLength
+        return {
+          bytes: writeGlb(
+            {
+              accessors: [
+                {bufferView: 0, componentType: 5126, count, type: 'VEC3'},
+                {bufferView: 1, componentType: 5126, count, type: 'VEC2'},
+                {bufferView: 2, componentType: 5125, count: faces.length, type: 'SCALAR'}
+              ],
+              asset: {version: '2.0'},
+              bufferViews: [
+                {buffer: 0, byteLength: first},
+                {buffer: 0, byteLength: second, byteOffset: first},
+                {buffer: 0, byteLength: third, byteOffset: first + second}
+              ],
+              buffers: [{byteLength: stream.length}],
+              meshes: [{primitives: [{attributes: {POSITION: 0, TEXCOORD_0: 1}, indices: 2}]}],
+              nodes: [{mesh: 0, scale: [-1, 1, 1], translation: [0.5, 0.25, 0]}],
+              scene: 0,
+              scenes: [{nodes: [0]}]
+            },
+            stream
+          ),
+          corners: faces,
+          points,
+          uvs
+        }
+      },
+      /** @type {(text: string) => Readonly<{items: readonly [Readonly<{geometry: Readonly<{parts: readonly [Readonly<{indices: readonly number[], positions: readonly number[], uv: readonly number[]}>]}>}>]}>} */
+      parsePacket = JSON.parse,
+      /** @type {(name: string, bytes: Readonly<Iterable<number>>) => Promise<Readonly<{source: string, partId: string, mask: (name: string, faces: readonly number[], owner?: string) => Promise<string>}>>} */
+      save = async (name, bytes) => {
+        const source = `${scratch}/${name}.glb`,
+          data = Uint8Array.from(bytes),
+          partId = String(/p[\da-f]{16}-\d+/u.exec(JSON.stringify(inspectGLB(data, {id}))))
+        await writeFile(source, data)
+        return {
+          mask: async (file, faces, owner = partId) => {
+            await writeFile(`${scratch}/${file}.json`, JSON.stringify({faces, id: owner}))
+            return `${scratch}/${file}.json`
+          },
+          partId,
+          source
+        }
+      },
+      // The two rows of the issue: 40,000 and 40,001 source vertices.
+      rows = [39_996, 39_997].map(async segments => {
+        const {bytes, corners: faces, points, uvs} = dense(segments),
+          {mask, partId, source} = await save(`dense-${String(segments)}`, bytes),
+          chosen = await mask(`dense-${String(segments)}`, [0])
+        assert.equal(
+          review(
+            new Uint8Array([
+              ...bytes,
+              ...new globalThis.TextEncoder().encode(
+                JSON.stringify({id, mask: await readFile(chosen, 'utf8')})
+              )
+            ])
+          ),
+          JSON.stringify({rest: segments, selected: 1, sharedVertices: 0})
+        )
+        await Promise.all(
+          ['selected', 'rest'].map(async side => {
+            const output = `${scratch}/dense-${String(segments)}-${side}.garment.json`,
+              {status, stderr} = run([source, id, partId, 'head', label, output, chosen, side])
+            assert.equal(status, 0, stderr)
+            const text = await readFile(output, 'utf8')
+            reopen(JSON.parse(text))
+            const [part] = parsePacket(text).items[0].geometry.parts,
+              wanted = faces.slice(...(side === 'selected' ? [0, 3] : [3])),
+              // The node mirrors X, so the last two corners of every triangle swap.
+              order = Array.from(wanted, (_vertex, at) => Number(wanted[at + Number([0, 1, -1][at % 3])]))
+            assert.equal(part.positions.length / 3, new Set(order).size)
+            assert.deepEqual(
+              part.indices.flatMap(vertex =>
+                part.positions
+                  .slice(vertex * 3, vertex * 3 + 3)
+                  .concat(part.uv.slice(vertex * 2, vertex * 2 + 2))
+              ),
+              order.flatMap(vertex => {
+                const [x = 0, y = 0, z = 0] = [0, 1, 2].map(lane => Number(points[vertex * 3 + lane]))
+                return [
+                  Math.fround(0.5 - x) * 1000,
+                  Math.fround(y + 0.25) * 1000,
+                  z * 1000,
+                  Number(uvs[vertex * 2]) * 1000,
+                  Number(uvs[vertex * 2 + 1]) * 1000
+                ]
+              })
+            )
+          })
+        )
+        assert.deepEqual(new Uint8Array(await readFile(source)), bytes, 'source unchanged')
+      })
+    await Promise.all(rows)
+
+    const over = await save('over', dense(40_000).bytes),
+      many = await save('many', dense(3, 80_001).bytes),
+      head = await over.mask('over-head', [0]),
+      fan = await over.mask(
+        'over-fan',
+        Array.from({length: 40_000}, (_value, face) => face + 1)
+      ),
+      stale = await over.mask('over-stale', [0], many.partId),
+      output = `${scratch}/over.garment.json`,
+      /** @type {(file: Readonly<{source: string, partId: string}>, ...rest: readonly string[]) => string[]} */
+      words = (file, ...rest) => [file.source, id, file.partId, 'head', label, output, ...rest]
+    for (const {args, reason} of [
+      {args: words(over), reason: /40,000 vertices/u},
+      {args: words(over, head, 'rest'), reason: /40,000 vertices/u},
+      {args: words(over, fan, 'selected'), reason: /40,000 vertices/u},
+      {args: words(many), reason: /80,000 triangles/u},
+      {args: words(over, stale, 'selected'), reason: /Wrong or stale mask/u}
+    ]) {
+      const {status, stderr} = run(args)
+      assert.equal(status, 1, String(reason))
+      assert.match(stderr, reason)
+    }
+    await assert.rejects(readFile(output), {code: 'ENOENT'})
   }
 } finally {
   await Promise.all([

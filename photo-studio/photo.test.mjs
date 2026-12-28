@@ -8,13 +8,22 @@ import {
   Group,
   Mesh,
   MeshBasicMaterial,
+  MeshPhysicalMaterial,
   MeshStandardMaterial,
+  PassNode,
+  PerspectiveCamera,
+  RenderPipeline,
+  Scene,
   Skeleton,
   SkinnedMesh,
-  Texture
+  Texture,
+  Vector3,
+  WebGPURenderer
 } from 'three/webgpu'
 import {bindControls, bindLive} from './controls.ts'
 import {framing} from './framing.js'
+import {addClassicLamps} from './lighting.ts'
+import {bindPortrait, PortraitLook} from './portrait.ts'
 import {reflectionSession} from './reflection-session.js'
 import {lifetime} from './lifetime.js'
 import {releaseScene} from './scene-resources.js'
@@ -708,4 +717,137 @@ await test('preview controls move the view, block a second still and drop a canc
   assert.equal(find('#controls').hidden, false)
   send('#save', 'click')
   assert.equal(released, 101)
+})
+
+/** @type {(calls: Readonly<{push: (name: string) => unknown}>) => (name: string) => () => void} */
+const recorder = calls => name => () => {
+  calls.push(name)
+}
+
+await test('the portrait look swaps lamps and lens, stands in for the tracer and restores', t => {
+  // Node has no document, so removing the stub restores the global.
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {createElementNS: () => ({style: {}})}
+  })
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'))
+  const renderer = new WebGPURenderer()
+  /** @type {number[]} */
+  const sizes = []
+  t.mock.method(renderer, 'setSize', (/** @type {number} */ side) => {
+    sizes.push(side)
+  })
+  const freed = t.mock.method(PassNode.prototype, 'dispose')
+  let drawn = 0
+  t.mock.method(RenderPipeline.prototype, 'render', () => {
+    drawn += 1
+  })
+  /** @type {string[]} */
+  const calls = []
+  const record = recorder(calls)
+  const scene = new Scene(),
+    camera = new PerspectiveCamera(31),
+    target = new Vector3(0, 1, 0)
+  addClassicLamps(scene)
+  const classic = [...scene.children]
+  const studio = {present: record('present'), renderSample: record('sample'), resize: record('resize')}
+  const look = new PortraitLook(renderer, scene, camera, studio)
+  const tracer = look.tracer(() => 512)
+  const strands = new MeshPhysicalMaterial({anisotropy: 1}),
+    hair = new Mesh(new BoxGeometry(), strands)
+  scene.add(hair)
+  classic.push(hair)
+  const stand = () => {
+    camera.position.set(0, 1, 2)
+    look.lens(target)
+    return camera.position.z
+  }
+  assert.deepEqual([stand(), look.rest(true, 512), drawn], [2, true, 0])
+  look.present(false, record('move'))
+  tracer.renderSample()
+  tracer.resize(1024)
+  assert.deepEqual(calls.splice(0), ['present', 'sample', 'resize'])
+  look.on()
+  look.on()
+  assert.equal(scene.children.length, 6)
+  const calm = hair.material
+  assert.ok(calm !== strands && calm.anisotropy === 0 && calm.specularIntensity === 0)
+  assert.equal(new Set([...classic, ...scene.children]).size, 9)
+  const back = stand()
+  assert.ok(camera.fov === 20 && back > 3.1 && back < 3.2)
+  look.present(false, record('move'))
+  look.draw(1024)
+  assert.deepEqual([calls, sizes, drawn], [[], [1024], 1])
+  look.off()
+  look.off()
+  assert.ok(hair.material === strands && strands.anisotropy === 1)
+  assert.equal(freed.mock.callCount(), 1)
+  // A draw that throws part way must not leave the renderer set up for the look's pass.
+  t.mock.method(RenderPipeline.prototype, 'render', () => {
+    renderer.outputColorSpace = 'srgb-linear'
+    throw new Error('No shader')
+  })
+  look.on()
+  assert.throws(() => {
+    look.draw(512)
+  })
+  assert.equal(renderer.outputColorSpace, 'srgb')
+  look.off()
+  assert.deepEqual(new Set(scene.children), new Set(classic))
+  assert.deepEqual([stand(), camera.fov, look.active], [2, 31, false])
+  assert.throws(() => new PortraitLook(null, scene, camera, studio), TypeError)
+})
+
+await test('the portrait box applies and removes the look, and unticks itself when it fails', t => {
+  const box = Object.assign(new EventTarget(), {checked: false}),
+    note = {textContent: ''}
+  const advanced = new EventTarget(),
+    live = new EventTarget()
+  const controls = new Map(
+    Object.entries({'#portrait': box, '#job': note, '#advancedRT': advanced, '#live': live})
+  )
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {querySelector: (/** @type {string} */ id) => controls.get(id)}
+  })
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'))
+  /** @type {string[]} */
+  const calls = []
+  const record = recorder(calls)
+  t.mock.method(globalThis.console, 'warn', record('warn'))
+  const owner = lifetime()
+  const look = {on: record('on'), show: record('show'), off: record('off')}
+  bindPortrait(look, {
+    resources: owner,
+    refresh: record('refresh'),
+    tracer: {resize: record('restore')},
+    px: () => 512,
+    change: record('change')
+  })
+  const tick = (/** @type {boolean} */ checked) => {
+    box.checked = checked
+    box.dispatchEvent(new Event('change'))
+  }
+  tick(true)
+  assert.deepEqual(calls.splice(0), ['on', 'change', 'show', 'refresh'])
+  tick(false)
+  assert.deepEqual(calls.splice(0), ['off', 'restore', 'refresh', 'change'])
+  for (const [target, type] of /** @type {const} */ ([
+    [advanced, 'click'],
+    [live, 'change']
+  ])) {
+    tick(true)
+    calls.length = 0
+    target.dispatchEvent(new Event(type))
+    target.dispatchEvent(new Event(type))
+    assert.deepEqual([box.checked, calls.splice(0)], [false, ['off', 'restore', 'refresh', 'change']])
+  }
+  t.mock.method(look, 'show', () => {
+    throw new Error('No shader')
+  })
+  tick(true)
+  assert.deepEqual(calls.splice(0), ['on', 'change', 'warn', 'off', 'restore', 'refresh', 'change'])
+  assert.deepEqual([box.checked, note.textContent], [false, 'Portrait look unavailable.'])
+  owner.close()
+  assert.deepEqual(calls, ['off'])
 })

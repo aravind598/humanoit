@@ -66,13 +66,13 @@ const columns = 16,
     }
     return wardrobe.items[0]
   },
-  /** @type {(faces: Faces, region: string, color?: string) => Item} */
-  packet = (faces, region, color = '#804020') => {
+  /** @type {(faces: Faces, region: string, color?: string, colorMap?: string) => Item} */
+  packet = (faces, region, color = '#804020', colorMap = '') => {
     const corners = faces.flat(),
       used = new Map(corners.map(corner => [corner.key, corner])),
       order = [...used.keys()],
       wardrobe = createWardrobe(),
-      finish = {material: {color}}
+      finish = {material: {color, ...(colorMap && {colorMap})}}
     addGarment(wardrobe, 'projectGarment', {
       geometry: {
         parts: [
@@ -227,4 +227,33 @@ for (const {name, crease, test, shared} of cases) {
     silent = join(closed)
   same(bare.item.geometry.parts, silent.item.geometry.parts, 'no whole: unchanged')
   same([bare.note.includes('add the whole surface'), silent.note], [true, ''], 'no whole: hint')
+}
+
+// A textured join packs its images in one table, which the smoothed layer must still resolve.
+{
+  const faces = dome(-1),
+    sides = cut(faces, ([, y = 0]) => y > 60),
+    [print, other] = ['AAAA', 'BBBB'].map(body => `data:image/png;base64,${body}`),
+    /** @type {(found: readonly Faces[number][], region: string, map?: string) => Item} */
+    printed = (found, region, map = print) => packet([...found], region, undefined, map),
+    /** @type {(item: Item) => readonly unknown[]} */
+    maps = item => {
+      const {regions} = /** @type {Readonly<{regions: Record<string, {material: {colorMap?: string}}>}>} */ (
+        /** @type {unknown} */ (item)
+      )
+      return item.geometry.parts.map(part => regions[part.region]?.material.colorMap)
+    },
+    given = {
+      joint: 'garment',
+      part: printed(sides[0], 'selected'),
+      rest: printed(sides[1], 'rest'),
+      whole: printed(faces, 'surface')
+    },
+    plain = join(given),
+    smooth = join(given, true),
+    mixed = join({...given, part: printed(sides[0], 'selected', other)}, true)
+
+  same([plain.note, maps(plain.item)], [visibleHint, [print, print]], 'textured: default')
+  same([maps(smooth.item), sharedIn(smooth.report)], [[print], columns + 1], 'textured: one part')
+  same([maps(mixed.item), sharedIn(mixed.report)], [[print, other], 0], 'different textures: two parts')
 }

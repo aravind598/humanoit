@@ -160,6 +160,11 @@ function valid(field,value){
     case 'texture':return typeof value==='string'&&(value===''||(value.length<=1500000&&/^data:image\/(?:png|webp|jpeg);base64,[a-zA-Z0-9+/]+={0,2}$/.test(value)))
   }
 }
+/**
+ * A replacement must distinguish a supplied default from ignored metadata before normalization.
+ * @type {(field: Readonly<{type: string}>, value: unknown) => boolean | undefined}
+ */
+export const validMaterialValue = valid
 export function normalizeMaterial(input,fallback='woven'){
   const preset=typeof fallback==='string'?fallback:fallback?.shader
   const id=schema.has(input?.shader)?input.shader:schema.has(preset)?preset:'woven'
