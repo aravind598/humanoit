@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process'
 import globals from 'globals'
 import js from '@eslint/js'
 import path from 'node:path'
-import {realpathSync} from 'node:fs'
+import {readFileSync, realpathSync} from 'node:fs'
 import style from './style.json' with {type: 'json'}
 import ts from 'typescript'
 import tseslint from 'typescript-eslint'
@@ -348,16 +348,29 @@ const styleRules = new Set([
   ...style.map(code => `oxlint/${code}`)
 ])
 
+// The fork owns the files that the saved upstream commit lacks. A missing commit fails the gate.
+function ownedByFork(root: string, files: readonly string[]): readonly string[] {
+  const commit = readFileSync(path.join(root, 'scripts/qa/language/upstream-base.txt'), 'utf8').trim()
+  const upstream = new Set(git(root, 'ls-tree', '-r', '-z', '--name-only', commit).split('\0'))
+  return files.filter(file => !upstream.has(file))
+}
+
 /*
  * An upstream sync also passes the findings that are new against the upstream commit. One counts
  * only when both lists hold it, so untouched upstream lines pass.
  */
-function reportFindings(moduleCount: number, findings: readonly Finding[], upstream = findings): void {
+function reportFindings(
+  own: readonly string[],
+  moduleCount: number,
+  findings: readonly Finding[],
+  upstream = findings
+): void {
   const reported = new Set(upstream)
   const shared = findings.filter(finding => reported.has(finding))
   let blocking = 0
   for (const {file, line, rule, message} of shared) {
-    const marker = styleRules.has(rule) ? 'style: ' : ''
+    // Formatting blocks in fork-owned files only, so upstream files stay easy to sync.
+    const marker = styleRules.has(rule) && !(rule === 'oxfmt' && own.includes(file)) ? 'style: ' : ''
     blocking += marker ? 0 : 1
     process.stderr.write(`${marker}${file}:${String(line)} ${rule} ${message}\n`)
   }
@@ -391,7 +404,8 @@ if (import.meta.main) {
     readBaseCommit(upstreamPath, candidateWorktreePath)
     upstreamFindings = await check(upstreamPath, candidateWorktreePath, changedModulePaths, inspected)
   }
-  reportFindings(changedModulePaths.length, findings, upstreamFindings)
+  const own = ownedByFork(candidateWorktreePath, changedModulePaths)
+  reportFindings(own, changedModulePaths.length, findings, upstreamFindings)
 }
 
 export {changedModules, check}

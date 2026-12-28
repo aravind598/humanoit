@@ -130,6 +130,8 @@ jobs:
             cp -R scripts/qa/language/node_modules "$RUNNER_TEMP/upstream-base/scripts/qa/language/"
             baselines+=("$RUNNER_TEMP/upstream-base")
           fi
+          # The gate lists the saved commit's files to tell which files the fork owns.
+          git fetch --quiet --depth 1 https://github.com/azakhary/humanoit.git "$(cat "$file")"
           node scripts/qa/language/check.mts "${baselines[@]}"
       - run: npm run build:web
       - run: npm run packages:audit

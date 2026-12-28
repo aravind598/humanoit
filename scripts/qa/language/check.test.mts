@@ -99,6 +99,13 @@ await test('CLI requires a clean independent base and checks staged paths with s
   writeFileSync(path.join(base, '.gitignore'), 'src/output/\n')
   git('-C', base, 'add', '.gitignore')
   const identity = ['-c', 'user.email=test@example.invalid', '-c', 'user.name=Fixture']
+  writeFileSync(path.join(base, 'legacy.js'), 'export const kept = 1\n')
+  git('-C', base, 'add', 'legacy.js')
+  git('-C', base, ...identity, '-c', 'commit.gpgSign=false', 'commit', '-m', 'Upstream')
+  const upstream = childProcess.execFileSync('git', ['-C', base, 'rev-parse', 'HEAD'], {encoding: 'utf8'})
+  mkdirSync(path.join(base, 'scripts/qa/language'), {recursive: true})
+  writeFileSync(path.join(base, 'scripts/qa/language/upstream-base.txt'), upstream)
+  git('-C', base, 'add', 'scripts')
   git('-C', base, ...identity, '-c', 'commit.gpgSign=false', 'commit', '-m', 'Baseline')
   git('clone', '--local', base, candidate)
   await context.test('missing and self-referential baselines fail, empty diff passes', () => {
@@ -114,11 +121,20 @@ await test('CLI requires a clean independent base and checks staged paths with s
     return run(base)
   }
   await context.test('style findings are printed without failing', () => {
-    const styled = stage('styled.js', 'const a = 1\nconst b  = 2\nexport {a, b}\n')
+    const styled = stage('styled.js', 'const a = 1\nconst b = 2\nexport {a, b}\n')
     assert.equal(styled.status, 0, styled.stderr)
     assert.match(styled.stderr, /^style: styled\.js:2 oxlint\/eslint\(one-var\)/mu)
-    assert.match(styled.stderr, /^style: styled\.js:2 oxfmt /mu)
     assert.match(styled.stdout, /^1 changed files, 0 new diagnostics, [1-9]\d* style$/mu)
+  })
+  await context.test('formatting fails in fork files and only reports in upstream files', () => {
+    const kept = stage('legacy.js', 'export const kept = 1\nexport const added  = 2\n')
+    assert.equal(kept.status, 0, kept.stderr)
+    assert.match(kept.stderr, /^style: legacy\.js:2 oxfmt /mu)
+    const own = stage('own.js', 'export const own  = 1\n')
+    assert.equal(own.status, 1, own.stderr)
+    assert.match(own.stderr, /^own\.js:1 oxfmt /mu)
+    git('-C', candidate, 'rm', '--quiet', '--force', '--', 'own.js')
+    git('-C', candidate, 'checkout', '--quiet', 'HEAD', '--', 'legacy.js')
   })
   await context.test('shadowed names and nested ternaries only report', () => {
     const source = 'const a = 1\nexport const pick = a => (a ? (a > 1 ? 2 : 3) : 4)\nexport {a}\n'
@@ -225,6 +241,10 @@ await test('a sync forgives only upstream lines, with or without Photo Studio', 
     git('commit', '-m', tree)
     git('worktree', 'add', '--detach', `../${tree}`)
   }
+  // The checker reads the saved commit from the candidate to tell which files the fork owns.
+  const saved = path.join(scratch, 'candidate', 'scripts/qa/language')
+  mkdirSync(saved, {recursive: true})
+  writeFileSync(path.join(saved, 'upstream-base.txt'), 'HEAD\n')
   const checker = path.resolve(import.meta.dirname, 'check.mts')
   const run = (...trees: readonly string[]): childProcess.SpawnSyncReturns<string> =>
     childProcess.spawnSync(process.execPath, [checker, ...trees], {
