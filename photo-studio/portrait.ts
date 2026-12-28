@@ -13,6 +13,7 @@ import {
 } from 'three/webgpu'
 import {element} from './controls.ts'
 import {isScene} from './lighting.ts'
+import {shade} from './shade.ts'
 
 // Colours and powers of the editor's Portrait study rig in src/studio/rig-light.js. Offsets in metres
 // from the lit target, before the rig's turn about the vertical axis.
@@ -57,7 +58,8 @@ function directional(color: string, power: number, offset: Readonly<Vector3>): D
   return light
 }
 
-function studioLamps(): readonly (DirectionalLight | HemisphereLight)[] {
+// The key, which casts the shadow, comes first.
+function studioLamps(): readonly [DirectionalLight, ...(DirectionalLight | HemisphereLight)[]] {
   const rest = others.map(({color, power, x, y, z}) =>
     directional(color, power, new Vector3(x, y, z).applyAxisAngle(upAxis, radians(turn)))
   )
@@ -100,6 +102,7 @@ function calmHair(scene: Readonly<Pick<Scene, 'traverse'>>): () => void {
 
 interface Applied {
   readonly restoreHair: () => void
+  readonly shading: ReturnType<typeof shade>
   readonly classic: readonly DirectionalLight[]
   readonly lamps: ReturnType<typeof studioLamps>
   readonly pipeline: RenderPipeline
@@ -147,10 +150,17 @@ class PortraitLook {
     const lamps = studioLamps()
     const smoothed = new PassNode(PassNode.COLOR, this.#scene, this.#camera, {samples})
     const pipeline = Object.assign(new RenderPipeline(this.#renderer), {outputNode: smoothed})
+    const shading = shade({
+      renderer: this.#renderer,
+      scene: this.#scene,
+      camera: this.#camera,
+      beauty: smoothed,
+      key: lamps[0]
+    })
     const restoreHair = calmHair(this.#scene)
     this.#scene.remove(...classic)
     this.#scene.add(...lamps)
-    this.#applied = {restoreHair, classic, lamps, pipeline, smoothed}
+    this.#applied = {restoreHair, shading, classic, lamps, pipeline, smoothed}
   }
 
   public off(): void {
@@ -162,6 +172,7 @@ class PortraitLook {
     this.#scene.remove(...applied.lamps)
     this.#scene.add(...applied.classic)
     applied.restoreHair()
+    applied.shading.release()
     for (const lamp of applied.lamps) {
       lamp.dispose()
     }
@@ -181,6 +192,8 @@ class PortraitLook {
       .sub(target)
       .multiplyScalar(spread(this.#fov) / spread(fov))
       .add(target)
+    const framed = this.#camera.position.distanceTo(target) * spread(fov)
+    this.#applied?.shading.aim(keyOffset(), target, framed)
   }
 
   public draw(side: number): void {
