@@ -1,5 +1,5 @@
 import {reflectionSession} from './reflection-session.js'
-import {bindControls} from './controls.ts'
+import {bindLive} from './controls.ts'
 import {StudioTracer} from './advanced.ts'
 import {lifetime} from './lifetime.js'
 import {releaseScene} from './scene-resources.js'
@@ -96,38 +96,82 @@ async function start(snapshot){
     dynamicLowRes:false,frameBudget:262144})
   try{await tracer.setScene(scene,camera)}catch(error){tracer.dispose();throw error}
   if(!resources.own(()=>tracer.dispose()))return
+  $('controls').hidden=false
+  $('render').hidden=!key
   let building=false
-  const fallback = bindControls({
-    state: () => ({yaw, full, moving, dirty, px, revision, building, disposed}),
+  const {controls, fallback} = bindLive({
+    state: () => ({px, revision, building, disposed}),
     update: patch => {
-      ;({
-        yaw = yaw,
-        full = full,
-        moving = moving,
-        dirty = dirty,
-        px = px,
-        revision = revision,
-        building = building
-      } = patch)
-      if (patch.request !== undefined) {
-        request = patch.request
-      }
-      if (patch.result !== undefined) {
-        result = patch.result
-      }
+      ;({revision = revision, dirty = dirty, building = building} = patch)
     },
-    releaseImage,
+    own: release => resources.own(release),
     change,
     live,
     adapter: module,
     renderer,
     scene,
-    tracer: studio,
     root,
-    camera: () => ({position: camera.position.toArray(), target: target().toArray()}),
-    snapshot,
+    tracer: studio,
     key
   })
+  controls()
+  canvas.onpointerdown=e=>{
+    if(request||building)return
+    canvas.setPointerCapture(e.pointerId)
+    moving=true
+    change()
+  }
+  canvas.onpointermove=e=>{if(moving){yaw+=e.movementX*.009;change()}}
+  canvas.onlostpointercapture=()=>{moving=false;change()}
+  $('face').onclick=()=>{full=false;yaw=.28;live.reset();change()}
+  $('body').onclick=()=>{full=true;yaw=.28;live.reset();change()}
+  $('size').onchange=()=>{
+    px=+$('size').value
+    controls()
+    renderer.setSize(px,px)
+    change()
+  }
+  $('save').onclick=()=>{
+    tracer.renderSample()
+    const link=document.createElement('a')
+    link.download='preview.png'
+    link.href=canvas.toDataURL()
+    link.click()
+  }
+  $('back').onclick=()=>dialog.close()
+  dialog.onclose=releaseImage
+  $('cancel').onclick=()=>request?.abort()
+  $('render').onclick=async()=>{
+    if(request||moving||disposed||building||live.active)return
+    const stamp=++revision
+    request=new AbortController()
+    const {signal}=request
+    $('controls').hidden=true
+    $('cancel').hidden=false
+    $('job').textContent='Rendering in local Blender…'
+    try{
+      const view={size:px,position:camera.position.toArray(),target:target().toArray()}
+      const response=await fetch('/__photo/render',{method:'POST',signal,redirect:'error',body:snapshot,
+        headers:{'Content-Type':'model/gltf-binary','X-Photo':key,'X-View':JSON.stringify(view)}})
+      if(!response.ok||response.headers.get('Content-Type')!=='image/png')throw Error('Render unavailable')
+      const blob=await response.blob()
+      if(stamp!==revision||signal.aborted)return
+      result=URL.createObjectURL(blob)
+      const img=dialog.querySelector('img')
+      img.src=dialog.querySelector('a').href=result
+      await img.decode()
+      if(stamp===revision&&!signal.aborted)dialog.showModal()
+      $('job').textContent=''
+    }catch{
+      $('job').textContent=signal.aborted?'Render cancelled.':'Still unavailable. Check local Blender and OptiX. Preview remains available.'
+    }finally{
+      if(!dialog.open)releaseImage()
+      request=null
+      $('cancel').hidden=true
+      $('controls').hidden=disposed
+      dirty=true
+    }
+  }
   while(!disposed){
     await tracer.frame(next)
     if(disposed||building||request||dialog.open)continue

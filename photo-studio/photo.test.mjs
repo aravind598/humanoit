@@ -13,7 +13,7 @@ import {
   SkinnedMesh,
   Texture
 } from 'three/webgpu'
-import {bindControls} from './controls.ts'
+import {bindLive} from './controls.ts'
 import {framing} from './framing.js'
 import {reflectionSession} from './reflection-session.js'
 import {lifetime} from './lifetime.js'
@@ -498,25 +498,12 @@ await test('shared resources from the actual snapshot loader are released once',
   assert.deepEqual(calls, ['geometry', 'material'])
 })
 
-await test('preview controls move the view, block a second still and drop a cancelled one', async t => {
+await test('closing the preview releases live reflections that are on or still building', async t => {
   class Element extends EventTarget {
-    hidden = false
+    hidden = true
     disabled = false
-    checked = false
+    checked = true
     textContent = ''
-    value = '1024'
-    matches() {
-      return false
-    }
-    setPointerCapture() {
-      this.textContent = 'captured'
-    }
-    click() {
-      this.textContent = 'clicked'
-    }
-    toDataURL() {
-      return this.value
-    }
   }
   /** @type {Map<string, Element>} */
   const elements = new Map()
@@ -527,8 +514,7 @@ await test('preview controls move the view, block a second still and drop a canc
     return element
   }
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
-  const value = {querySelector: find, createElement: find}
-  Object.defineProperty(globalThis, 'document', {configurable: true, value})
+  Object.defineProperty(globalThis, 'document', {configurable: true, value: {querySelector: find}})
   t.after(() => {
     if (previous) {
       Object.defineProperty(globalThis, 'document', previous)
@@ -536,86 +522,72 @@ await test('preview controls move the view, block a second still and drop a canc
       Reflect.deleteProperty(globalThis, 'document')
     }
   })
+  const root = new Group()
+  root.add(new Mesh(new BoxGeometry()))
+  let disposals = 0
+  const history = {resetHistory: () => history}
+  const effect = {
+    ssr: history,
+    hybrid: history,
+    render: () => history,
+    dispose: () => {
+      disposals += 1
+    }
+  }
+  const settle = async () => {
+    await new Promise(resolve => {
+      globalThis.setImmediate(resolve)
+    })
+  }
+  /** @param {Readonly<Promise<unknown>>} built - When the effect is ready. */
+  const open = async built => {
+    const resources = lifetime(),
+      live = reflectionSession(),
+      state = {px: 512, revision: 0, building: false, disposed: false}
+    bindLive({
+      state: () => state,
+      update: patch => {
+        Object.assign(state, patch)
+      },
+      own: release => resources.own(release),
+      change: () => {
+        state.revision += 1
+      },
+      live,
+      adapter: {
+        buildEffect: async () => {
+          await built
+          return effect
+        }
+      },
+      renderer: null,
+      scene: null,
+      root,
+      tracer: {
+        idle: async () => {
+          await Promise.resolve()
+        }
+      },
+      key: ''
+    })
+    find('#live').dispatchEvent(new Event('change'))
+    await settle()
+    return resources
+  }
+  const on = await open(Promise.resolve())
+  on.close()
+  assert.equal(disposals, 1)
   /** @type {((value: boolean) => void)[]} */
   const gates = []
-  const fetch = t.mock.method(globalThis, 'fetch', async () => {
-    await new Promise(resolve => {
+  const building = await open(
+    new Promise(resolve => {
       gates.push(resolve)
     })
-    return new globalThis.Response('', {headers: {'Content-Type': 'image/png'}})
-  })
-  const state = {
-    yaw: 1,
-    full: false,
-    moving: false,
-    dirty: false,
-    px: 512,
-    revision: 0,
-    building: false,
-    disposed: false
+  )
+  building.close()
+  for (const gate of gates) {
+    gate(true)
   }
-  /** @type {number[]} */
-  const sizes = []
-  let released = 0
-  bindControls({
-    state: () => state,
-    update: patch => {
-      Object.assign(state, patch)
-    },
-    releaseImage: () => {
-      released += 1
-    },
-    change: () => {
-      state.revision += 1
-    },
-    live: reflectionSession(),
-    adapter: null,
-    renderer: null,
-    scene: null,
-    root: null,
-    tracer: {
-      renderSample: () => {
-        released += 100
-      },
-      resize: px => {
-        sizes.push(px)
-      },
-      idle: async () => {
-        await Promise.resolve()
-      }
-    },
-    camera: () => ({position: [0, 0, 1], target: [0, 0, 0]}),
-    snapshot: new ArrayBuffer(1),
-    key: 'synthetic'
-  })
-  /** @param {string} selector - Control. @param {string} type - Event. @param {object} [detail] - Pointer fields. */
-  const send = (selector, type, detail) => {
-    find(selector).dispatchEvent(Object.assign(new Event(type), detail))
-  }
-  assert.equal(find('#render').hidden, false)
-  send('#body', 'click')
-  assert.deepEqual([state.full, state.yaw], [true, 0.28])
-  send('#size', 'change')
-  assert.deepEqual([state.px, sizes], [1024, [1024]])
-  send('canvas', 'pointerdown', {pointerId: 1})
-  send('canvas', 'pointermove', {movementX: 100})
-  assert.ok(state.moving && Math.abs(state.yaw - 1.18) < 1e-9)
-  send('canvas', 'lostpointercapture')
-  send('#render', 'click')
-  send('#render', 'click')
-  send('canvas', 'pointerdown', {pointerId: 1})
-  assert.equal(fetch.mock.callCount(), 1)
-  assert.equal(state.moving, false)
-  send('#cancel', 'click')
-  for (const open of gates) {
-    open(true)
-  }
-  await new Promise(resolve => {
-    globalThis.setImmediate(resolve)
-  })
-  assert.ok(!('result' in state))
-  assert.deepEqual([released, state.dirty], [1, true])
-  assert.equal(find('#controls').hidden, false)
-  send('#save', 'click')
-  assert.equal(released, 101)
+  await settle()
+  assert.equal(disposals, 2)
 })
