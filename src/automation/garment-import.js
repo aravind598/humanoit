@@ -3,7 +3,7 @@ import {addGarment,createWardrobe,normalizeWardrobe,packWardrobe} from '../cloth
 import {checkWardrobeSize} from '../clothing/wardrobe-size.js'
 import {garmentSlot} from '../clothing/definitions.js'
 import {materialFields} from '../clothing/shader-settings.js'
-import {regionBindingProblem} from '../clothing/project-parts.ts'
+import regionBindingProblem from '../clothing/region-binding.ts'
 import {readZmod} from '../clothing/wardrobe-zmod.js'
 import {applyZfab} from '../clothing/wardrobe-zfab.js'
 import {CommandError} from './errors.js'
@@ -202,7 +202,7 @@ export async function decodeMap(raw,header){
 /**
  * @param {unknown} bytes - One saved packet, before wardrobe normalization.
  * @param {unknown} signal - Upload lifetime.
- * @param {boolean} replacement - Replace only with maps the shader can display.
+ * @param {boolean} replacement - Check the mesh and its supplied finishes before replacing a worn layer.
  * @returns {Promise<ImportedGarment>} Detached native garment.
  */
 async function readGarment(bytes, signal, replacement) {

@@ -1,3 +1,4 @@
+import regionBindingProblem from './region-binding.ts'
 import {checkWardrobeSize, wardrobeBudget} from './wardrobe-size.js'
 import {meshComparison, sameComparison} from './mesh-snapshot.js'
 import {normalizeWardrobe, selectedGarment, setBaseCoverage} from './wardrobe.js'
@@ -72,47 +73,6 @@ const projectMesh = (item: View<Layer> | undefined): item is View<ProjectMesh> =
     return false
   }
   return Boolean(item.geometry) && (item.type === 'projectProp' || item.type === 'projectGarment')
-}
-
-const hasFinish = (value: unknown): boolean =>
-  record(value) &&
-  ((record(value.material) && Object.keys(value.material).length > 0) ||
-    typeof value.fabric === 'string' ||
-    record(value.zfab))
-
-/**
- * A replacement may leave a part unpainted or reuse a region on several parts. Only an unused
- * finish together with a part lacking one makes the binding ambiguous. Never guess a pairing.
- * @param {unknown} data - Raw packet after native geometry validation, before discarding the original keys.
- * @param {Readonly<Record<string, unknown>>} active - Normalized regions, including whole and one entry per distinct geometry key.
- * @returns {string | undefined} A retry instruction with a zero-based part index, never a name supplied by the file.
- */
-const regionBindingProblem = (
-  data: unknown,
-  active: Readonly<Record<string, unknown>>
-): string | undefined => {
-  const layer: unknown = record(data) && Array.isArray(data.items) ? data.items[0] : undefined
-  if (
-    !record(layer) ||
-    !record(layer.regions) ||
-    !record(layer.geometry) ||
-    !Array.isArray(layer.geometry.parts)
-  ) {
-    return undefined
-  }
-  const {regions} = layer
-  const parts: readonly unknown[] = layer.geometry.parts
-  const missing = parts.findIndex(
-    part => record(part) && typeof part.region === 'string' && !hasFinish(regions[part.region])
-  )
-  if (missing === -1) {
-    return undefined
-  }
-  const unused = Object.keys(regions).some(key => !Object.hasOwn(active, key) && hasFinish(regions[key]))
-  if (unused) {
-    return `Check geometry.parts[${String(missing)}].region. Match its key in regions or remove the unused finish, then retry.`
-  }
-  return undefined
 }
 
 const packetMesh = (data: unknown): ProjectMesh => {
@@ -320,11 +280,4 @@ const importAction = (ctx: unknown, readFile: Picker): Action | false => {
 }
 
 export type {Wardrobe}
-export {
-  PartReplacementError,
-  importAction,
-  readMesh,
-  regionBindingProblem,
-  replacementLayer,
-  startReplacement
-}
+export {PartReplacementError, importAction, readMesh, replacementLayer, startReplacement}

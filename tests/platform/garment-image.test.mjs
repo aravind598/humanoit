@@ -216,7 +216,7 @@ await test('a returned part needs a matching finish, while a plain import keeps 
   const version = versionOf(editor)
   const {signal} = new globalThis.AbortController()
   const options = {guard: mock.fn(), signal}
-  const regions = {privateKey: {material: {colorMap: '@map:99'}}}
+  const regions = {patch: {material: {name: 'Patch'}}, privateKey: {material: {colorMap: '@map:99'}}}
   const text = JSON.stringify({items: [{...layer, regions}], version: one})
   const chunk = {data: globalThis.btoa(text), final: true, offset: none}
   const request = {chunk, format: 'garment.json', version}

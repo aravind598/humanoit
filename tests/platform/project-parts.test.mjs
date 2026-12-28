@@ -98,7 +98,11 @@ await test('shared paint, whole defaults and unused metadata are independent of 
   const expected = {...stored, geometry: changed, regions: {...source.regions, whole: {fit, material}}}
   assert.deepEqual(unpainted, outfit(expected))
 
-  const finishes = /** @type {const} */ ([{material: {color: '#875432'}}, {fabric: 'cotton'}, {zfab: {}}])
+  const zfab = /** @type {const} */ ({
+    name: 'Plain',
+    values: {fBuK: 1, fBvK: 1, fDensity: 1, fFriction: 1, fHK: 1, fSuK: 1, fSvK: 1, fThickness: 1}
+  })
+  const finishes = /** @type {const} */ ([{material: {color: '#875432'}}, {fabric: 'woven'}, {zfab}])
   await Promise.all(
     finishes.map(async prior => {
       const unmatched = {...source.regions, old: prior, patch: {name: 'Label'}}
@@ -107,6 +111,51 @@ await test('shared paint, whole defaults and unused metadata are independent of 
         message:
           'Check geometry.parts[1].region. Match its key in regions or remove the unused finish, then retry.'
       })
+    })
+  )
+})
+
+await test('only a native finish can satisfy a replacement or strand paint at an unused key', async () => {
+  const changed = {...geometry, parts: [{...triangle, region: 'patch'}]}
+  const renamed = {...source, geometry: changed}
+  const original = outfit(stored)
+  const before = globalThis.structuredClone(original)
+  const replace = startReplacement(original)
+  const refused = () => assert.fail('ignored metadata cannot authorize an edit')
+  const ignored = /** @type {const} */ ([
+    {fabric: ''},
+    {fabric: 'cotton'},
+    {material: {name: 'Patch'}},
+    {material: {shader: 'custom'}},
+    {material: {color: 'not a tint'}},
+    {material: {colorMap: null}}
+  ])
+  await Promise.all(
+    ignored.map(async annotation => {
+      const regions = {...source.regions, patch: annotation}
+      await assert.rejects(replace(packet([{...renamed, regions}]), refused), /geometry\.parts\[0\]\.region/u)
+      const unpainted = {...renamed, regions: {unused: annotation}}
+      const defaultSlot = {...stored, geometry: changed}
+      assert.deepEqual(await replace(packet([unpainted])), outfit(defaultSlot))
+    })
+  )
+  assert.deepEqual(original, before)
+
+  // A malformed live zfab is a native error before any region matching can run.
+  const invalid = {...renamed, regions: {patch: {zfab: {name: 'Label'}}}}
+  await assert.rejects(replace(packet([invalid]), refused), /unsupported .zfab/u)
+
+  const defaults = /** @type {const} */ ([
+    {fabric: 'woven'},
+    {material: {color: '#3c3230'}},
+    {material: {colorMap: ''}},
+    {material: {shader: 'woven'}}
+  ])
+  await Promise.all(
+    defaults.map(async patch => {
+      const regions = {...source.regions, patch}
+      const accepted = await replace(packet([{...renamed, regions}]))
+      assert.deepEqual(normalizeWardrobe(packWardrobe(accepted)), accepted)
     })
   )
 })
