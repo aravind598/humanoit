@@ -45,6 +45,35 @@ test('discovery allows documentation, new tools and optional inputs but flags pu
   const outputs = (/** @type {readonly number[]} */ choices) =>
     new Map([['pair', {outputSchema: {properties: {port: {enum: choices}}}}]])
   assert.deepEqual(compare(outputs([1, 2]), outputs([1, 2, 3])), ['pair changed outputSchema'])
+  // Only the fit tool's approved optional coverageWarnings output is allowed, with exactly its schema.
+  const warnings = {
+    type: 'array',
+    minItems: 1,
+    maxItems: 8,
+    items: {type: 'string', minLength: 1, maxLength: 120}
+  }
+  const reply = (
+    /** @type {Readonly<Record<string, unknown>>} */ added,
+    /** @type {readonly string[]} */ required = ['rms'],
+    name = 'humanoit_fit_mesh'
+  ) =>
+    new Map([
+      [name, {outputSchema: {type: 'object', properties: {rms: {type: 'number'}, ...added}, required}}]
+    ])
+  const flagged = ['humanoit_fit_mesh changed outputSchema']
+  assert.deepEqual(compare(reply({}), reply({coverageWarnings: {...warnings, description: 'Notes'}})), [])
+  assert.deepEqual(compare(reply({}), reply({coverageWarnings: {...warnings, maxItems: 9}})), flagged)
+  assert.deepEqual(
+    compare(reply({}), reply({coverageWarnings: warnings}, ['rms', 'coverageWarnings'])),
+    flagged
+  )
+  assert.deepEqual(compare(reply({}), reply({coverageWarnings: warnings, extra: warnings})), flagged)
+  assert.deepEqual(compare(reply({}), reply({otherWarnings: warnings})), flagged)
+  assert.deepEqual(compare(reply({coverageWarnings: warnings}), reply({})), flagged)
+  assert.deepEqual(
+    compare(reply({}, ['rms'], 'other'), reply({coverageWarnings: warnings}, ['rms'], 'other')),
+    ['other changed outputSchema']
+  )
 })
 
 test('prompt and template discovery protects names and required arguments, ignoring prose',()=>{
