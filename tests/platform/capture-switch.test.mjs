@@ -315,21 +315,21 @@ const deferredImport = () => {
   })
   return {promise, resolve: finish, reject: fail}
 }
-/** @type {(value: unknown) => value is {motionPlayback: (ctx: object) => unknown}} */
+/** @type {(value: unknown) => value is {motionPlayback: (ctx: object) => unknown, stopForSetup: (editor: object, continuing: boolean, newProject: boolean) => void}} */
 const isPlaybackModule = value =>
   typeof value === 'object' &&
   value !== null &&
+  'stopForSetup' in value &&
   'motionPlayback' in value &&
   typeof value.motionPlayback === 'function'
-/** @type {(value: unknown) => value is {panel: () => unknown, stop: (redraw?: boolean) => void, cancelPreview: () => void, startRoutine: () => void, readonly playing: boolean, readonly id: string, hasClip: (id: string) => boolean}} */
+/** @type {(value: unknown) => value is {panel: () => unknown, stop: (redraw?: boolean) => void, cancelPreview: () => void, startRoutine: () => void, reviewGarments: (times: readonly number[], guard: () => void) => Promise<unknown>, readonly playing: boolean, readonly id: string, hasClip: (id: string) => boolean}} */
 const isPlayback = value =>
   typeof value === 'object' &&
   value !== null &&
   ['panel', 'stop', 'cancelPreview', 'startRoutine', 'hasClip'].every(key => key in value) &&
   'playing' in value &&
   'id' in value
-// Real Library panel callbacks with the picker, decoder and preview boundaries
-// replaced. Explicit entry signals prevent the test from racing its own stubs.
+// Real panel callbacks, stubbed boundaries; entry signals keep the test from racing its stubs.
 /** @type {(context: Readonly<{after: (cleanup: () => void) => void}>) => Promise<void>} */
 const libraryImportRace = async context => {
   /** @type {Map<string, () => Promise<void>>} */
@@ -358,6 +358,8 @@ const libraryImportRace = async context => {
   const parsers = new Map()
   /** @type {Promise<Readonly<File> | null>[]} */
   const picks = []
+  /** @type {{task: string, play: (id: string) => Promise<void>}[]} */
+  const players = []
   const fixture = {
     buttons,
     previews,
@@ -379,43 +381,26 @@ const libraryImportRace = async context => {
     /** @param {string} name */
     decode: async name => {
       const parser = parsers.get(name)
-      if (parser === undefined) {
-        return clip
-      }
-      parser.entered()
-      const decoded = await parser.pending
+      parser?.entered()
+      const decoded = await (parser?.pending ?? clip)
       return decoded
     },
     clip,
-    player: {
-      task: '',
-      /** @type {(id: string) => Promise<void>} */
-      play: async id => {
-        await Promise.reject(new Error(id))
-      }
-    }
+    players
   }
-  // Resolve these dependencies only for this instance of the playback module.
-  // Other tests retain their own loader and actual modules.
+  // Stub these dependencies for this instance of the playback module only.
   const fixtureCode = 'const f = globalThis.humanoitLibraryFixture;'
   /** @type {Readonly<Record<string, string>>} */
   const mocks = {
     './ui.js': String.raw`${fixtureCode}
-      const node = () => {
-        const child = {textContent:'', dataset:{}}
-        return {children:[], lastChild:child, dataset:{}, style:{setProperty(){}},
-          append(){}, after(){}, insertBefore(){}, replaceChildren(){}, setAttribute(){},
-          querySelector(){return child}}
-      }
-      export const div=node, span=node, h=node, info=node, row=node, icon=node, select=node,
-        choose=node, toggle=node, tool=node, pressed=()=>{}, attr=x=>x,
-        clamp=(v,a,b)=>Math.min(b,Math.max(v,a)), download=()=>{}, slug=x=>x
-      export const button=(label, action)=>{f.buttons.set(label,action);return node()}
-      export const readFile=()=>f.pick()
-    `,
+      const node = () => { const child = {textContent:'', dataset:{}}; return {children:[], lastChild:child, dataset:{}, style:{setProperty(){}},
+        append(){}, after(){}, insertBefore(){}, replaceChildren(){}, setAttribute(){}, querySelector(){return child}} }
+      export const div=node, span=node, h=node, info=node, row=node, icon=node, select=node, choose=node, toggle=node, tool=node,
+        pressed=()=>{}, attr=x=>x, clamp=(v,a,b)=>Math.min(b,Math.max(v,a)), download=()=>{}, slug=x=>x
+      export const button=(label, action)=>{f.buttons.set(label,action);return node()}; export const readFile=()=>f.pick()`,
     '../motion/external.js': `${fixtureCode}export const readMotion=(_,name)=>f.decode(name); export const readSomaMotion=()=>({...f.clip,soma:true,bind(){}})`,
     './preview-bake.js': `${fixtureCode}export const previewBake=()=>({stop:()=>f.stopPreview(),pending:false,request(_,options){if(options.take)f.previews.push(options.take.label)}})`,
-    './prompt-panel.js': `${fixtureCode}export const promptPanel=(_,player)=>{f.player=player;return ()=>null}`,
+    './prompt-panel.js': `${fixtureCode}export const promptPanel=(_,player)=>{f.players.push(player);return ()=>null}`,
     './voice-panel.js': 'export const voiceLibrary=()=>({})',
     './preferences.js': 'export const pref=(_,fallback)=>fallback, setPref=()=>{}, preference=()=>false',
     '../dynamics/cache.js': `${fixtureCode}export const openBake=(_,model)=>{f.bakedModels.push(model);return {...f.clip,sample(){return {}}}}`,
@@ -424,23 +409,16 @@ const libraryImportRace = async context => {
   const hooks = registerHooks({
     /** @type {(specifier: string, info: object, next: Parameters<import('node:module').ResolveHookSync>[2]) => ReturnType<import('node:module').ResolveHookSync>} */
     resolve: (specifier, info, next) => {
-      const source = mocks[specifier]
+      const source = specifier.endsWith('.css') ? '' : mocks[specifier]
       if (
         'parentURL' in info &&
         typeof info.parentURL === 'string' &&
-        info.parentURL.endsWith('/src/app/motion.js?library-import') &&
+        (info.parentURL.endsWith('/src/app/motion.js?library-import') || specifier.endsWith('.css')) &&
         source !== undefined
       ) {
         return {shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(source)}`}
       }
       return next(specifier, info)
-    },
-    /** @type {(url: string, info: object, next: Parameters<import('node:module').LoadHookSync>[2]) => ReturnType<import('node:module').LoadHookSync>} */
-    load: (url, info, next) => {
-      if (url.endsWith('.css')) {
-        return {shortCircuit: true, format: 'module', source: ''}
-      }
-      return next(url, info)
     }
   })
   const globals = {
@@ -485,16 +463,14 @@ const libraryImportRace = async context => {
     panel: () => {
       redraws += 1
     },
-    error: (/** @type {Readonly<Error>} */ error) => {
-      errors.push(error.message)
-    },
-    notify: (/** @type {string} */ notice) => {
-      notices.push(notice)
-    }
+    error: (/** @type {Readonly<Error>} */ error) => errors.push(error.message),
+    notify: (/** @type {string} */ notice) => notices.push(notice)
   }
   const motion = module.motionPlayback(ctx)
   assert.ok(isPlayback(motion))
   motion.panel()
+  const [player] = players
+  assert.ok(player)
   const launch = buttons.get('Import GLB, FBX or bake')
   const soma = buttons.get('Import SOMA-X motion')
   assert.ok(launch && soma)
@@ -536,8 +512,7 @@ const libraryImportRace = async context => {
   ctx.model = {rest: {}}
   read.resolve(new ArrayBuffer(0))
   await second
-  assert.equal(bakedModels.length, 0)
-  assert.equal(redraws, 1)
+  assert.deepEqual([bakedModels, redraws], [[], 1])
   /** @param {string} name */
   const importing = async name => {
     const parser = holdClip()
@@ -597,8 +572,7 @@ const libraryImportRace = async context => {
   Object.defineProperty(oversized, 'size', {value: 256_000_001})
   staleLarge.resolve(oversized)
   await staleLarge.run
-  assert.equal(notices.length, 0)
-  assert.equal(motion.playing, true)
+  assert.deepEqual([notices, motion.playing], [[], true])
   chooseFile(oversized)
   await launch()
   const warning = 'Choose a GLB or FBX motion file up to 256 MB.'
@@ -614,8 +588,10 @@ const libraryImportRace = async context => {
   onPreviewStopFailure = ignore
   chooseFile(file('setup-error.glb'))
   await launch()
-  assert.deepEqual(errors, ['Current decoder failure', 'Current preview setup failure'])
-  assert.equal(motion.playing, false)
+  assert.deepEqual(
+    [errors, motion.playing],
+    [['Current decoder failure', 'Current preview setup failure'], false]
+  )
   chooseFile(file('retry.glb'))
   await launch()
   assert.equal(motion.playing, true)
@@ -635,14 +611,14 @@ const libraryImportRace = async context => {
   assert.deepEqual([motion.id, motion.playing, previews.at(-1)], [retryId, false, 'retry.glb'])
   // A picker that yields no usable file leaves the running import and prompt jobs alone.
   const kept = await importing('kept.glb')
-  const {task} = fixture.player
+  const {task} = player
   picks.push(Promise.resolve(null))
   await launch()
   chooseFile(oversized)
   await launch()
   picks.push(Promise.resolve(null))
   await soma()
-  assert.equal(fixture.player.task, task)
+  assert.equal(player.task, task)
   await kept.finish()
   assert.equal(previews.at(-1), 'kept.glb')
   // A picker already open outlives the first import starting playback.
@@ -654,9 +630,9 @@ const libraryImportRace = async context => {
   await later.run
   assert.equal(previews.at(-1), 'second.glb')
   // Choosing a file outdates an older prompt job. Leaving the page without stopping keeps the file.
-  const beforeChoice = fixture.player.task
+  const beforeChoice = player.task
   const away = await importing('away.glb')
-  assert.notEqual(fixture.player.task, beforeChoice)
+  assert.notEqual(player.task, beforeChoice)
   ctx.tab = 'Pose'
   await away.finish()
   assert.equal(previews.at(-1), 'away.glb')
@@ -684,16 +660,32 @@ const libraryImportRace = async context => {
   assert.equal(motion.hasClip(next), true)
   // A file chosen after a prompt clip starts is the newest selection.
   const chosen = openPicker()
-  await fixture.player.play(retryId)
+  await player.play(retryId)
   chosen.resolve(file('chosen.glb'))
   await chosen.run
   assert.equal(previews.at(-1), 'chosen.glb')
   // Playback that starts after the file was chosen is newer than the file.
   const outplayed = await importing('outplayed.glb')
-  await fixture.player.play(retryId)
+  await player.play(retryId)
   await outplayed.finish()
-  assert.equal(motion.id, retryId)
-  assert.equal(previews.at(-1), 'retry.glb')
+  assert.deepEqual([motion.id, previews.at(-1)], [retryId, 'retry.glb'])
+  // Same-project setup (hairstyle, undo) and a garment review keep the file. A new project drops it.
+  Object.assign(ctx, {motion})
+  const replaced = await importing('replaced.glb')
+  const open = openPicker()
+  module.stopForSetup(ctx, false, false)
+  ctx.s = createState()
+  ctx.tab = 'Body'
+  await assert.rejects(motion.reviewGarments([0], () => assert.fail('Review over')))
+  await replaced.finish()
+  assert.equal(previews.at(-1), 'replaced.glb')
+  open.resolve(file('picked.glb'))
+  await open.run
+  assert.equal(previews.at(-1), 'picked.glb')
+  const opened = await importing('opened.glb')
+  module.stopForSetup(ctx, false, true)
+  await opened.finish()
+  assert.equal(previews.at(-1), 'picked.glb')
   // Navigation ends only the preview; Stop and a dynamic routine end the import.
   const navigated = await importing('navigated.glb')
   motion.stop()

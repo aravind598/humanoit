@@ -21,13 +21,16 @@ import {voiceLibrary} from './voice-panel.js'
 import {performanceFps,maxPerformanceSeconds} from '../motion/performance-take.js'
 import './motion.css'
 
-/**
- * @param {unknown} editor - The playback panel's error target.
- * @returns {editor is {error: (cause: unknown) => void}} Whether the editor can report an error.
- */
-function canReportLibraryError(editor) {
-  return typeof editor === 'object' && editor !== null && 'error' in editor && typeof editor.error === 'function'
+/** @type {(motion: unknown) => motion is {stop: (redraw: boolean, cancel: boolean, endImport: boolean) => void}} */
+const canStop = motion => typeof motion === 'object' && motion !== null && 'stop' in motion && typeof motion.stop === 'function'
+/** Setup stops playback, but only a new project ends a pending Library import. @type {(editor: unknown, continuing: unknown, newProject: unknown) => void} */
+export const stopForSetup = (editor, continuing, newProject) => {
+  if (continuing !== true && typeof editor === 'object' && editor !== null && 'motion' in editor && canStop(editor.motion)) {
+    editor.motion.stop(false, false, newProject === true)
+  }
 }
+/** @type {(editor: unknown) => editor is {error: (cause: unknown) => void}} */
+const canReportLibraryError = editor => typeof editor === 'object' && editor !== null && 'error' in editor && typeof editor.error === 'function'
 export function motionPlayback(ctx){
   const sequences=sequenceControls(ctx),paired='creator-sequence'
   const voice=voiceLibrary(ctx)
@@ -227,7 +230,7 @@ export function motionPlayback(ctx){
   // capture signal owns the camera and decoder, including pending opens.
   /** @type {AbortController|null|undefined} */
   let capture
-  // Stop and project setup end every earlier Library import. Newer playback
+  // Stop, pose edits and new projects end every earlier Library import. Newer playback
   // ends only one whose file is already chosen, never an open picker.
   let importRequest=0,importOwner=0,importStop=0,activeImport=0
   function beginCapture(){
@@ -249,8 +252,8 @@ export function motionPlayback(ctx){
       draw()
     }}
   }
-  function stop(redraw=true,cancel=false){
-    if (cancel || !redraw) {
+  function stop(redraw=true,cancel=false,endImport=cancel||!redraw){
+    if (endImport) {
       importStop = importRequest
     }
     capture?.abort()
@@ -458,8 +461,8 @@ export function motionPlayback(ctx){
     /** @type {unknown} */
     const editor = ctx
     const current=()=>request>importStop&&request>=importOwner&&(!claimed||activeImport===request)&&
-      typeof editor==='object'&&editor!==null&&(claimed&&!libraryOnly||'s' in editor&&editor.s===state)&&!capture&&
-      (!libraryOnly||(claimed||task===token)&&'model' in editor&&editor.model===model&&
+      typeof editor==='object'&&editor!==null&&!capture&&
+      (!libraryOnly||(claimed||task===token)&&'s' in editor&&editor.s===state&&'model' in editor&&editor.model===model&&
       !('loading' in editor&&Boolean(editor.loading))&&
       'tab' in editor&&editor.tab==='Animation'&&'sub' in editor&&editor.sub==='Library')
     /** @type {unknown} */
@@ -493,10 +496,7 @@ export function motionPlayback(ctx){
     try{
       /** @type {unknown} */
       const picked = await readFile('.glb,.fbx,.uhmotion')
-      if (!current()) {
-        return
-      }
-      const file = selectMotionFile(picked, ctx)
+      const file = current() ? selectMotionFile(picked, ctx) : null
       if (!file) {
         return
       }
@@ -913,7 +913,9 @@ export function motionPlayback(ctx){
       }
       return {routine,backend:baker.stats?.backend,cached:!!baker.stats?.cached}
     }finally{
-      if(review===token)stop(true,true)
+      if (review === token) {
+        stop(true,true,false)
+      }
     }
   }
   function setFullTake(value){
