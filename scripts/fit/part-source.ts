@@ -1,5 +1,6 @@
 import {Matrix4, Vector3} from 'three'
 import {glbScene} from '../../src/conform/geometry.js'
+import {budget} from './part-budget.ts'
 import {inspectGLB} from '../inspect-glb.mjs'
 import {z} from 'zod'
 
@@ -53,21 +54,6 @@ type Values = (accessorIndex: number, lanes: number, kind?: string) => unknown
 const absent = z.never().optional(),
   address = /^node:(?<node>\d+)\/primitive:(?<primitive>\d+)$/u,
   array = z.array(z.unknown()),
-  // Bytes match the inspector. Vertices and corners (80,000 triangles) match the native project mesh budget.
-  // An indented mask of 80,000 faces fits in maskBytes. The native renderer draws maps up to 512 px per side and
-  // drops data URIs over 1,500,000 characters, which textureBytes of base64 just fits.
-  budget = {
-    bytes: 134_217_728,
-    corners: 240_000,
-    flatness: 1e-12,
-    halfTexel: 0.5,
-    keyLength: 64,
-    maskBytes: 2e6,
-    sourcePixels: 4096,
-    textureBytes: 1_124_982,
-    texturePixels: 512,
-    vertices: 40_000
-  },
   /**
    * @param {unknown} value - Decoded float accessor, checked in place.
    * @returns {Float32Array} The same array, every component finite.
