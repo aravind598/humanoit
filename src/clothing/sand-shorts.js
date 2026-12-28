@@ -1,6 +1,7 @@
 import {Vector3} from 'three'
 import {bodyColliders} from './cloth-contact.js'
 import {grid,mix,smooth,bell,crease,settle,snap,tape,binding} from './sand-finish.js'
+import {liftCrotch} from './crotch-lift.ts'
 
 const {sin,cos,PI,sqrt}=Math
 
@@ -61,6 +62,7 @@ export function sandShorts(b,body,frame,item){
     }
     panels.push(panel)
   }
+  liftCrotch(panels,bodyColliders(body,frame))
   settle(b,panels,bodyColliders(body,frame)[0].tree,Math.max(.0026,fit.offset*.001))
   let join
   for(const rows of panels){
