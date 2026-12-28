@@ -1422,6 +1422,97 @@ try {
       })
     )
 
+    // An open boundary may only be excused by a whole packet in the same fitted frame.
+    {
+      const remainder = {indices: list('0 2 1'), positions: list('0 0 0 30 0 0 0 30 0'), region: 'bottom'},
+        rebuiltSide = {indices: list('0 1 2'), positions: list('0 0 0 30 0 0 0 0 30'), region: 'side'},
+        original = {
+          indices: list('0 2 1 0 1 3'),
+          positions: list('0 0 0 30 0 0 0 30 0 0 0 30'),
+          region: 'source'
+        },
+        closed = Object.assign({}, original, {indices: list('0 2 1 0 1 3 0 3 2 1 2 3')}),
+        /** @type {(piece: Readonly<{indices: readonly number[], positions: readonly number[], region: string}>, options?: Readonly<{type?: string, anchor?: string | null, fit?: Readonly<{scale: number, turn?: number}>}>) => string} */
+        packet = (piece, {type = 'projectProp', anchor = 'head', fit} = {}) =>
+          JSON.stringify({
+            items: [
+              {
+                geometry: {anchor: anchor ?? undefined, parts: [piece], version: 1},
+                id: 'piece',
+                name: 'Piece',
+                regions: fit === undefined ? undefined : {whole: {fit}},
+                type,
+                visible: true
+              }
+            ],
+            selected: 'piece',
+            version: 1
+          }),
+        /** @type {readonly Readonly<{name: string, bytes: string, status: number}>[]} */
+        variants = [
+          {bytes: packet(original), name: 'matching', status: 0},
+          {
+            bytes: packet(original, {fit: {scale: 100, turn: 0}}),
+            name: 'defaults',
+            status: 0
+          },
+          {bytes: packet(original, {anchor: 'neck_01'}), name: 'anchor', status: 1},
+          {bytes: packet(original, {type: 'projectGarment', anchor: null}), name: 'type', status: 1},
+          {bytes: packet(original, {fit: {scale: 125}}), name: 'fit', status: 1},
+          {bytes: packet(closed), name: 'closed', status: 1}
+        ],
+        /** @type {(name: string) => string} */
+        pathOf = name => `${scratch}/frame-${name}.garment.json`,
+        /** @type {readonly Readonly<{name: string, bytes: string}>[]} */
+        inputs = [
+          {bytes: packet(remainder), name: 'remainder'},
+          {bytes: packet(rebuiltSide), name: 'side'},
+          ...variants
+        ]
+      await Promise.all(
+        inputs.map(async ({name, bytes}) => {
+          await writeFile(pathOf(name), bytes)
+        })
+      )
+      const words = [pathOf('remainder'), 'join', pathOf('side'), 'head', 'Combination'],
+        /** @type {readonly Readonly<{name: string, status: number, outputFile: string, result: ReturnType<typeof run>}>[]} */
+        results = variants.map(({name, status}) => {
+          const outputFile = pathOf(`joined-${name}`)
+          return {name, outputFile, result: run([...words, outputFile, pathOf(name)]), status}
+        }),
+        noOriginal = pathOf('no-original'),
+        noOriginalResult = run([...words, noOriginal])
+      assert.deepEqual(
+        results.map(({result}) => result.status),
+        variants.map(({status}) => status)
+      )
+      await Promise.all(
+        results.map(async ({name, status, outputFile, result}) => {
+          if (status === 0) {
+            assert.match(result.stdout, /"openEdges":\s*4/u)
+            const outputMesh = await meshFrom(await readFile(outputFile, 'utf8'))
+            assert.equal(outputMesh.geometry.parts.length, 2)
+          } else {
+            assert.match(
+              result.stderr,
+              name === 'closed'
+                ? /boundaries do not match/u
+                : /third packet.*same mesh type, joint and rigid fit/iu
+            )
+            await assert.rejects(readFile(outputFile), {code: 'ENOENT'})
+          }
+        })
+      )
+      assert.equal(noOriginalResult.status, 1)
+      assert.match(noOriginalResult.stderr, /boundaries do not match/u)
+      await assert.rejects(readFile(noOriginal), {code: 'ENOENT'})
+      await Promise.all(
+        inputs.map(async ({name, bytes}) => {
+          assert.equal(await readFile(pathOf(name), 'utf8'), bytes)
+        })
+      )
+    }
+
     // Rounding noise: points within 0.01 mm count as one, only where the exact points do not meet.
     {
       const seam = noisy(rest, 0),
