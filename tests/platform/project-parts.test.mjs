@@ -1,10 +1,20 @@
 import {
+  attachmentPlacement,
   attachmentSource,
+  hasSurfaceAttachment,
+  isSurfaceAttachmentRelated,
   readSurfaceAttachment,
   verifySurfaceAttachment
 } from '../../src/clothing/surface-attachment.ts'
 import {PartReplacementError, importAction, startReplacement} from '../../src/clothing/project-parts.ts'
-import {normalizeWardrobe, packWardrobe, removeGarment} from '../../src/clothing/wardrobe.js'
+import {
+  createGarment,
+  duplicateGarment,
+  normalizeWardrobe,
+  packWardrobe,
+  removeGarment,
+  resetGarment
+} from '../../src/clothing/wardrobe.js'
 import OutfitMesh from '../../src/automation/outfit-mesh.ts'
 import assert from 'node:assert/strict'
 import {commands} from '../../src/automation/outfit-protocol.js'
@@ -555,5 +565,112 @@ await test('unbound wardrobe v1/v2 packing and reopen remain byte-stable; bound 
         selected: attachmentChild.id
       }),
     /unsupported wardrobe version/iu
+  )
+})
+
+// Use the same original panel/badge fixture, with a third unrelated layer as a negative control.
+const unrelatedId = 'guard-unrelated',
+  wardrobeRefusal = /surface attachment|surface-linked/iu,
+  guardFixture = () =>
+    attachmentFixtureFrom({
+      version: 1,
+      items: [attachmentParent, attachmentChild, {id: unrelatedId, type: 'shirt'}],
+      selected: attachmentChild.id
+    }),
+  /** @type {(marker:unknown)=>ReturnType<typeof guardFixture>} */
+  stagedAttachment = marker => {
+    const fixture = guardFixture()
+    Reflect.set(fixture.child, 'surfaceAttachment', marker)
+    return fixture
+  },
+  /** @type {(item:unknown)=>string} */
+  copiedId = item => {
+    assert.ok(typeof item === 'object' && item !== null && 'id' in item && typeof item.id === 'string')
+    return item.id
+  }
+
+await test('legacy and standalone imports refuse any explicit attachment marker instead of silently dropping it', async () => {
+  const {record} = await attachmentRecordFor()
+  for (const surfaceAttachment of [record, null, undefined, {}]) {
+    const linked = {...attachmentChild, surfaceAttachment}
+    assert.throws(() => normalizeWardrobe({version: 1, items: [attachmentParent, linked]}), wardrobeRefusal)
+    assert.throws(() => normalizeWardrobe({version: 2, items: [attachmentParent, linked]}), wardrobeRefusal)
+    assert.throws(() => normalizeWardrobe({version: 1, items: [linked]}), wardrobeRefusal)
+    assert.throws(() => createGarment(attachmentChild.type, linked), wardrobeRefusal)
+  }
+})
+
+await test('disabled attachment packing cannot silently produce a legacy or orphan archive', async () => {
+  const {record} = await attachmentRecordFor(),
+    {wardrobe, child} = stagedAttachment(record),
+    prior = JSON.stringify(wardrobe)
+  assert.throws(() => packWardrobe(wardrobe), wardrobeRefusal)
+  assert.throws(() => packWardrobe({items: [child], selected: attachmentChild.id}), wardrobeRefusal)
+  assert.equal(JSON.stringify(wardrobe), prior)
+})
+
+await test('related remove, duplicate and reset refuse before any state write, unrelated edits remain usable', async () => {
+  const {record} = await attachmentRecordFor(),
+    {wardrobe, items} = stagedAttachment(record),
+    prior = JSON.stringify(wardrobe)
+  for (const id of [attachmentParent.id, attachmentChild.id]) {
+    for (const edit of [removeGarment, duplicateGarment, resetGarment]) {
+      assert.throws(() => edit(wardrobe, id), wardrobeRefusal)
+      assert.equal(JSON.stringify(wardrobe), prior)
+    }
+  }
+  const linkedPrior = JSON.stringify(items.slice(0, 2)),
+    copy = copiedId(duplicateGarment(wardrobe, unrelatedId))
+  resetGarment(wardrobe, unrelatedId)
+  removeGarment(wardrobe, copy)
+  removeGarment(wardrobe, unrelatedId)
+  assert.equal(JSON.stringify(items), linkedPrior)
+})
+
+await test('legacy unbound packing and edits remain available with no version promotion', () => {
+  const {wardrobe, items} = guardFixture(),
+    packed = packWardrobe(wardrobe)
+  assert.equal(packed?.version, 1)
+  assert.deepEqual(normalizeWardrobe(packed), wardrobe)
+  const copy = copiedId(duplicateGarment(wardrobe, attachmentChild.id))
+  resetGarment(wardrobe, attachmentChild.id)
+  removeGarment(wardrobe, copy)
+  removeGarment(wardrobe, attachmentParent.id)
+  assert.equal(items.length, 2)
+})
+
+await test('own malformed markers guard the related ID without restricting unrelated edits', () => {
+  for (const marker of [null, undefined, {}]) {
+    const {wardrobe, items} = stagedAttachment(marker)
+    assert.equal(
+      items.some(item => hasSurfaceAttachment(item)),
+      true
+    )
+    assert.equal(isSurfaceAttachmentRelated(items, attachmentChild.id), true)
+    assert.equal(isSurfaceAttachmentRelated(items, attachmentParent.id), false)
+    assert.equal(isSurfaceAttachmentRelated(items, unrelatedId), false)
+    assert.throws(() => removeGarment(wardrobe, attachmentChild.id), wardrobeRefusal)
+    assert.throws(() => packWardrobe(wardrobe), wardrobeRefusal)
+    removeGarment(wardrobe, unrelatedId)
+  }
+  const {wardrobe} = stagedAttachment({owner: attachmentParent.id})
+  assert.throws(() => resetGarment(wardrobe, attachmentParent.id), wardrobeRefusal)
+})
+
+await test('checked synchronous placement is the same canonical source as the async digest', async () => {
+  const {parent, child} = attachmentFixture(),
+    initial = attachmentPlacement(child),
+    expected = await attachmentSource(child),
+    bytes = new globalThis.TextEncoder().encode(initial),
+    hash = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+  assert.equal(
+    Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join(''),
+    expected
+  )
+  assert.equal(attachmentPlacement({...child, name: 'cosmetic change'}), initial)
+  assert.notEqual(attachmentPlacement({...child, id: 'replacement'}), initial)
+  assert.throws(
+    () => attachmentPlacement({...parent, surfaceAttachment: undefined}),
+    /parent must be a flexible project garment/u
   )
 })

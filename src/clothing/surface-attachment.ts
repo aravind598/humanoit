@@ -52,6 +52,34 @@ const readSurfaceAttachment = (value: unknown): SurfaceAttachment => {
   return parsed.data
 }
 
+const ownField = (item: unknown, key: string): unknown => {
+    if (typeof item === 'object' && item !== null && Object.hasOwn(item, key)) {
+      const value: unknown = Reflect.get(item, key)
+      return value
+    }
+    return undefined
+  },
+  nativeId = (item: unknown): unknown => ownField(item, 'id'),
+  hasSurfaceAttachment = (item: unknown): boolean =>
+    typeof item === 'object' && item !== null && Object.hasOwn(item, 'surfaceAttachment'),
+  // Even a malformed marker must not allow an affected slot or its named parent to be destroyed.
+  isSurfaceAttachmentRelated = (items: readonly unknown[], id: string): boolean =>
+    items.some(
+      item =>
+        hasSurfaceAttachment(item) &&
+        (nativeId(item) === id || ownField(ownField(item, 'surfaceAttachment'), 'owner') === id)
+    ),
+  wardrobeItems = (wardrobe: unknown): readonly unknown[] => {
+    const items = ownField(wardrobe, 'items')
+    return Array.isArray(items) ? items : []
+  },
+  wardrobeHasSurfaceAttachment = (wardrobe: unknown): boolean =>
+    wardrobeItems(wardrobe).some(item => hasSurfaceAttachment(item)),
+  requireUnlinked = (wardrobe: unknown, id: unknown): void => {
+    if (typeof id === 'string' && isSurfaceAttachmentRelated(wardrobeItems(wardrobe), id)) {
+      throw new Error('Unbind the surface attachment before editing this layer.')
+    }
+  }
 // Type the existing native buffers without cloning them in this boundary schema. Native creation checks
 // aggregate limits, all indices and triangles, UV arity, anchor and fit, not just the selected face.
 const buffer = z.custom<readonly unknown[]>(value => Array.isArray(value) && !Object.hasOwn(value, 'toJSON')),
@@ -125,7 +153,7 @@ const byKey = (_key: string, value: unknown): unknown => {
       throw new Error('Choose a normalized undraped project mesh attachment source.')
     }
     const authored = parsed.data
-    if (authored.type === 'projectGarment' && authored.surfaceAttachment !== undefined) {
+    if (authored.type === 'projectGarment' && hasSurfaceAttachment(item)) {
       throw new Error('The parent must be a flexible project garment.')
     }
     const normalized = mesh.safeParse(readProjectGeometry(authored.type, authored.geometry)),
@@ -153,52 +181,48 @@ const byKey = (_key: string, value: unknown): unknown => {
     return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
   }
 
+/** Synchronous, checked placement snapshot for the final native commit guard. */
+const attachmentPlacement = (item: unknown): string => checkedSource(item).text
+
 /** Fingerprint the normalized placement source, not paint, name, selection, visibility or solver state. */
 async function attachmentSource(item: unknown): Promise<string> {
-  const fingerprint = await hashText(checkedSource(item).text)
+  const fingerprint = await hashText(attachmentPlacement(item))
   return fingerprint
 }
 
-const nativeId = (item: unknown): unknown => {
-    if (typeof item === 'object' && item !== null && Object.hasOwn(item, 'id')) {
-      const value: unknown = Reflect.get(item, 'id')
-      return value
-    }
-    return undefined
-  },
-  resolveSurfaceAttachment = (
-    child: unknown,
-    items: readonly unknown[],
-    attachment: SurfaceAttachment
-  ): Readonly<{parent: unknown; parentText: string; childText: string}> => {
-    const source = checkedSource(child),
-      children = items.filter(item => nativeId(item) === source.placement.id),
-      parents = items.filter(item => nativeId(item) === attachment.owner),
-      parent = parents.at(0)
-    if (
-      children.length !== 1 ||
-      children.at(0) !== child ||
-      source.placement.type !== 'projectProp' ||
-      parents.length !== 1 ||
-      parent === child
-    ) {
-      throw new Error('Choose the current rigid object and one distinct project garment.')
-    }
-    const owner = checkedSource(parent),
-      part = owner.placement.geometry.parts.at(attachment.part)
-    if (owner.placement.type !== 'projectGarment') {
-      throw new Error('Choose the current rigid object and one distinct project garment.')
-    }
-    if (
-      !part ||
-      part.region !== attachment.region ||
-      !Object.hasOwn(owner.placement.regions, attachment.region) ||
-      !attachment.sites.every((site, corner) => part.indices.at(3 * attachment.triangle + corner) === site)
-    ) {
-      throw new Error('The reviewed garment face has changed.')
-    }
-    return {parent, parentText: owner.text, childText: source.text}
+const resolveSurfaceAttachment = (
+  child: unknown,
+  items: readonly unknown[],
+  attachment: SurfaceAttachment
+): Readonly<{parent: unknown; parentText: string; childText: string}> => {
+  const source = checkedSource(child),
+    children = items.filter(item => nativeId(item) === source.placement.id),
+    parents = items.filter(item => nativeId(item) === attachment.owner),
+    parent = parents.at(0)
+  if (
+    children.length !== 1 ||
+    children.at(0) !== child ||
+    source.placement.type !== 'projectProp' ||
+    parents.length !== 1 ||
+    parent === child
+  ) {
+    throw new Error('Choose the current rigid object and one distinct project garment.')
   }
+  const owner = checkedSource(parent),
+    part = owner.placement.geometry.parts.at(attachment.part)
+  if (owner.placement.type !== 'projectGarment') {
+    throw new Error('Choose the current rigid object and one distinct project garment.')
+  }
+  if (
+    !part ||
+    part.region !== attachment.region ||
+    !Object.hasOwn(owner.placement.regions, attachment.region) ||
+    !attachment.sites.every((site, corner) => part.indices.at(3 * attachment.triangle + corner) === site)
+  ) {
+    throw new Error('The reviewed garment face has changed.')
+  }
+  return {parent, parentText: owner.text, childText: source.text}
+}
 
 /** Recheck actual layer references and source values after hashing. The live caller also checks outfit version before commit. */
 async function verifySurfaceAttachment(
@@ -222,4 +246,14 @@ async function verifySurfaceAttachment(
   return attachment
 }
 
-export {type SurfaceAttachment, attachmentSource, readSurfaceAttachment, verifySurfaceAttachment}
+export {
+  type SurfaceAttachment,
+  attachmentPlacement,
+  attachmentSource,
+  hasSurfaceAttachment,
+  isSurfaceAttachmentRelated,
+  readSurfaceAttachment,
+  verifySurfaceAttachment,
+  requireUnlinked,
+  wardrobeHasSurfaceAttachment
+}
