@@ -121,6 +121,7 @@ const site = {owner: 'strip', version: 'v1', part: 1, triangle: 0, region: 'clot
     assert.ok(mesh instanceof Mesh)
     geometry.setIndex(new BufferAttribute(cut.indices, 1))
     reader.connect(group, mesh, cut, points)
+    reader.finish()
     const result = read(site, resolve)
     assert.ok(result.kind === 'reviewed')
     return {live, outfit, read, resolve, sample: result.sample, points, geometry}
@@ -217,7 +218,7 @@ const site = {owner: 'strip', version: 'v1', part: 1, triangle: 0, region: 'clot
   assert.equal(sample().kind, 'unavailable')
 }
 {
-  const {sample, live, outfit, points, geometry} = trial()
+  const {sample, live, outfit, points, geometry, read, resolve} = trial()
   outfit.items.push(live.item)
   assert.equal(sample().kind, 'unavailable')
   outfit.items.length = 0
@@ -236,6 +237,9 @@ const site = {owner: 'strip', version: 'v1', part: 1, triangle: 0, region: 'clot
   assert.ok(part)
   part.positions[0] = 1
   assert.equal(sample().kind, 'unavailable')
+  outfit.version = 'v3'
+  assert.equal(read({...site, version: outfit.version}, resolve).kind, 'unavailable')
+  outfit.version = site.version
   part.positions[0] = 0
   live.group.clear()
   assert.equal(sample().kind, 'unavailable')

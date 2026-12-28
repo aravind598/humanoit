@@ -86,9 +86,9 @@ const owns = (geometry: unknown, positions: Points, indices: Points): boolean =>
   refuse = (reason: string): Refusal => ({kind: 'unavailable', reason}),
   // Snapshot only the authored data that controls placement. Paint and selection can change.
   revision = (item: Owner): unknown => {
-    const {geometry, regions, drape} = item,
+    const {id, geometry, regions, drape} = item,
       fit = Object.keys(regions).map(id => [id, regions[id]?.fit])
-    return meshComparison({wardrobe: {items: [{geometry, fit, drape}]}})
+    return meshComparison({wardrobe: {items: [{id, geometry, fit, drape}]}})
   },
   // A material group may combine several parts. The cut preserves vertex order, not face order.
   groupedIndex = (parts: readonly Part[], site: Face): number => {
@@ -194,6 +194,9 @@ function garment(item: unknown): item is Owner {
   )
 }
 interface Reader {
+  readonly begin: () => boolean
+  readonly finish: () => void
+  readonly disconnect: () => void
   readonly connect: (group: unknown, mesh: unknown, cut: unknown, positions: unknown) => void
   readonly review: (request: unknown, resolve: Outfit) => Review
 }
@@ -213,8 +216,7 @@ function reviewFace(read: () => Live | undefined, request: unknown, resolve: Out
   if (!rest) {
     return refuse('The rest triangle has no stable frame.')
   }
-  const inverse = rest.clone().invert(),
-    stamp = revision(original.item)
+  const inverse = rest.clone().invert()
   let previous = new Quaternion().setFromRotationMatrix(rest)
   const sample = (): Motion => {
     const live = read()
@@ -222,11 +224,8 @@ function reviewFace(read: () => Live | undefined, request: unknown, resolve: Out
       !live ||
       live.item !== original.item ||
       live.cut !== original.cut ||
-      live.positions !== original.positions ||
-      live.mesh !== original.mesh ||
       !current(live, site, resolve) ||
-      !cornersOf(site, live) ||
-      sameComparison(stamp, revision(live.item)) !== true
+      !cornersOf(site, live)
     ) {
       return refuse('The surface changed. Review the attachment again.')
     }
@@ -243,10 +242,7 @@ function reviewFace(read: () => Live | undefined, request: unknown, resolve: Out
     return {kind: 'ready', transform: next.multiply(inverse)}
   }
   const first = sample()
-  if (first.kind === 'unavailable') {
-    return first
-  }
-  return {kind: 'reviewed', sample}
+  return first.kind === 'unavailable' ? first : {kind: 'reviewed', sample}
 }
 
 /**
@@ -261,10 +257,14 @@ function reviewFace(read: () => Live | undefined, request: unknown, resolve: Out
  * @returns {Reader} The cut connection and read-only face review operations.
  */
 export function garmentFrames(itemOf: () => unknown): Reader {
-  let active: Omit<Live, 'item'> | undefined
+  let active: (Omit<Live, 'item'> & {readonly stamp: unknown}) | undefined,
+    ready = false
   const connect: Reader['connect'] = (group, mesh, cut, positions) => {
       active = undefined
+      ready = false
+      const item = itemOf()
       if (
+        garment(item) &&
         isFields(cut) &&
         cut.positions instanceof Float32Array &&
         cut.indices instanceof Uint32Array &&
@@ -272,16 +272,30 @@ export function garmentFrames(itemOf: () => unknown): Reader {
         positions instanceof Float32Array
       ) {
         const {indices, regions, positions: rest} = cut
-        active = {group, mesh, positions, cut: {indices, regions, positions: rest}}
+        active = {group, mesh, positions, cut: {indices, regions, positions: rest}, stamp: revision(item)}
       }
     },
     read = (): Live | undefined => {
       const item = itemOf()
-      if (!active || !garment(item)) {
+      if (!ready || !active || !garment(item) || sameComparison(active.stamp, revision(item)) !== true) {
         return undefined
       }
       return {...active, item}
     },
     review: Reader['review'] = (request, resolve) => reviewFace(read, request, resolve)
-  return {connect, review}
+  return {
+    connect,
+    review,
+    begin: (): boolean => {
+      const interrupted = active !== undefined && !ready
+      ready = false
+      return interrupted
+    },
+    finish: (): void => {
+      ready = true
+    },
+    disconnect: (): void => {
+      active = undefined
+    }
+  }
 }

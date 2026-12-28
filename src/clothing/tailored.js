@@ -152,6 +152,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     }
   }
   function clear(){
+    frames.disconnect()
     cancelFit()
     mesh?.removeFromParent()
     mesh?.geometry.dispose()
@@ -255,6 +256,9 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
   }
   function update(frame,next,dt,diagnostic='',layers=[]){
     cancelFit()
+    if (frames.begin()) {
+      last = null
+    }
     item=next
     const model=identity?.()??frame
     const signature=JSON.stringify(Object.values(item.regions).map(r=>r.fit))
@@ -309,7 +313,10 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
       previewNormals=null
     }
     previewPositions=null
-    if(!moved&&!dirty)return
+    if (!moved && !dirty) {
+      frames.finish()
+      return
+    }
     if(moved){
       if(!last)last=p.slice()
       else last.set(p)
@@ -354,6 +361,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     if(drag)lift(drag.index,drag.target)
     if(pins.size||drag)project(bodyColliders(support,{positions:p})[0].tree,positions,null,nightDesigns[item.type]?.clearance)
     publish()
+    frames.finish()
   }
   function publish(){
     const g=mesh.geometry

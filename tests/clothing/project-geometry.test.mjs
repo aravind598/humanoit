@@ -187,10 +187,9 @@ test('a project garment binds independently to two moving surfaces after reopeni
   const identified = value =>
     typeof value === 'object' && value !== null && 'id' in value && typeof value.id === 'string'
   assert.ok(identified(owner))
-  const review = layer.reviewFace(
-    {owner: owner.id, version: 'worn', part: 0, triangle: 0, region: 'fabric', sites: [0, 1, 2]},
-    () => ({version: 'worn', items: [owner]})
-  )
+  const site = {owner: owner.id, version: 'worn', part: 0, triangle: 0, region: 'fabric', sites: [0, 1, 2]}
+  const resolve = () => ({version: 'worn', items: [owner]})
+  const review = layer.reviewFace(site, resolve)
   assert.ok(review.kind === 'reviewed')
   approx(layer.positions[0],.125)
   approx(layer.positions[3],-.125)
@@ -213,9 +212,20 @@ test('a project garment binds independently to two moving surfaces after reopeni
   const moved = review.sample()
   assert.ok(moved.kind === 'ready')
   approx(new Vector3(0.125, 0.07, 0).applyMatrix4(moved.transform).z, 0.2)
+  const broken = createTailored(body, item, {identity: () => frame})
+  assert.throws(() => {
+    broken.update({}, item, 0)
+  })
+  const failed = broken.reviewFace(site, resolve)
+  broken.update(frame, item, 0)
+  assert.equal(broken.reviewFace(site, resolve).kind, 'reviewed')
+  broken.dispose()
   fresh.dispose()
+  const meshes = layer.group.children.slice()
   layer.dispose()
   assert.equal(review.sample().kind, 'unavailable')
+  layer.group.add(...meshes)
+  assert.deepEqual([failed.kind, review.sample().kind], ['unavailable', 'unavailable'])
 })
 
 test('rigid suit hardware remains importable and mislabeled garments leave the outfit alone',()=>{
