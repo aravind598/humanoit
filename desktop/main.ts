@@ -1,6 +1,6 @@
 /** Optional desktop window for the local editor. See docs/desktop.md. */
 import {BrowserWindow, type Session, type WebContents, app, dialog, session, shell} from 'electron'
-import {freeSlot, mayUse, moveTarget, popupTarget, timingLine} from './rules.ts'
+import {freeSlot, mayUse, moveTarget, partitionFor, popupTarget, timingLine} from './rules.ts'
 import {appendFile} from 'node:fs/promises'
 import {spawn} from 'node:child_process'
 
@@ -9,6 +9,8 @@ const ports = globalThis.process.env.HUMANOIT_DESKTOP_PORT?.split(',') ?? ['5872
 const editorAt = (port: string): string => `http://127.0.0.1:${port}/editor?engine=epic`
 const root = `${import.meta.dirname}/..`
 const preparing = globalThis.process.argv.includes('--prepare')
+/** Asks for a copy whose browser storage is never written to disk. */
+const inMemory = !preparing && globalThis.process.argv.includes('--memory')
 const size = {height: 980, width: 1440}
 const wait = 200
 const limit = 600_000
@@ -184,25 +186,40 @@ const readTimes = async (page: Page, deadline: number): Promise<Readonly<Record<
   return readTimes(page, deadline)
 }
 
-type Launch = Readonly<{copy: number; from: number; marks: Readonly<Record<string, number>>}>
+const nameOf = (copy: number, memory: boolean): string =>
+  `Humanoit ${memory ? 'memory-only ' : ''}${String(copy)}`
+
+type Launch = Readonly<{copy: number; memory: boolean; from: number; marks: Readonly<Record<string, number>>}>
 
 /** Shows and logs how long each step took. */
-const report = async (frame: Frame, page: Page, {copy, from, marks}: Launch): Promise<void> => {
+const report = async (frame: Frame, page: Page, {copy, memory, from, marks}: Launch): Promise<void> => {
   const {skinLink = null, ...seen} = await readTimes(page, Date.now() + limit)
   const steps = Object.fromEntries(
     Object.entries({...marks, ...seen}).map(([name, at]: readonly [string, number]) => [name, at - from])
   )
   const line = timingLine({skinLink, steps})
-  frame.setTitle(`Humanoit ${String(copy)} | ${line}`)
-  await appendFile(
-    `${app.getPath('userData')}/launch-times.log`,
-    `${new Date().toISOString()} | copy ${String(copy)} | ${line}\n`
-  )
+  frame.setTitle(`${nameOf(copy, memory)} | ${line}`)
+  if (!memory) {
+    await appendFile(
+      `${app.getPath('userData')}/launch-times.log`,
+      `${new Date().toISOString()} | copy ${String(copy)} | ${line}\n`
+    )
+  }
   globalThis.process.stdout.write(`${line}\n`)
 }
 
 /** Copies that are open now, by number. Copy 1 keeps the default profile. */
 const open = new Set<number>()
+/** Memory-only copies are numbered apart, so they never push a saved copy off its profile. */
+const openInMemory = new Set<number>()
+
+const memoryWarning = {
+  buttons: ['OK'],
+  detail:
+    'Closing it loses its settings, drafts, browser saves, assistant pairing and the ids of unfinished hair jobs. ' +
+    'Save projects to a folder to keep them.',
+  message: 'This copy keeps its browser storage in memory only.'
+}
 
 const allow = (
   profile: Readonly<Pick<Session, 'setPermissionCheckHandler' | 'setPermissionRequestHandler'>>,
@@ -227,23 +244,29 @@ const allow = (
 const openCopy = async (
   editor: string,
   from: number,
-  marks: Readonly<Record<string, number>>
+  marks: Readonly<Record<string, number>>,
+  memory: boolean
 ): Promise<void> => {
-  const copy = freeSlot(open)
-  open.add(copy)
-  const profile = copy === 1 ? session.defaultSession : session.fromPartition(`persist:copy-${String(copy)}`)
+  const used = memory ? openInMemory : open
+  const copy = freeSlot(used)
+  used.add(copy)
+  const partition = partitionFor(copy, memory, Date.now())
+  const profile = partition === null ? session.defaultSession : session.fromPartition(partition)
   allow(profile, editor)
   const window = new BrowserWindow({
     ...size,
     autoHideMenuBar: true,
-    title: preparing ? 'Preparing Humanoit, one time' : `Humanoit ${String(copy)}`,
+    title: preparing ? 'Preparing Humanoit, one time' : nameOf(copy, memory),
     useContentSize: true,
     webPreferences: {session: profile}
   })
   window.on('closed', () => {
-    open.delete(copy)
+    used.delete(copy)
   })
   const seen = {...marks, window: Date.now()}
+  if (memory) {
+    dialog.showMessageBox(window, memoryWarning).catch(warn)
+  }
   guard(editor, window, window.webContents, false)
   window.on('page-title-updated', (event: Cancellable) => {
     event.preventDefault()
@@ -253,7 +276,7 @@ const openCopy = async (
   await window.webContents.debugger.sendCommand('Page.enable')
   await window.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {source: probe})
   await window.loadURL(editor)
-  await report(window, window.webContents, {copy, from, marks: seen})
+  await report(window, window.webContents, {copy, memory, from, marks: seen})
 }
 
 /** Resolves to the editor's address once the app and its server are up. */
@@ -262,9 +285,12 @@ const start = async (): Promise<string> => {
   return serveFirst(preparing, ports)
 }
 
+const isMemory = (asked: unknown): boolean =>
+  typeof asked === 'object' && asked !== null && 'memory' in asked && asked.memory === true
+
 const run = async (ready: Readonly<PromiseLike<string>>): Promise<void> => {
   const editor = await ready
-  const reported = openCopy(editor, started, {server: Date.now()})
+  const reported = openCopy(editor, started, {server: Date.now()}, inMemory)
   // A failed timing must not close a working editor. Only setup depends on it.
   if (preparing) {
     await reported
@@ -275,13 +301,13 @@ const run = async (ready: Readonly<PromiseLike<string>>): Promise<void> => {
   }
 }
 
-if (app.requestSingleInstanceLock()) {
+if (app.requestSingleInstanceLock({memory: inMemory})) {
   const ready = start()
   app.on('window-all-closed', () => {
     app.quit()
   })
   // Running start again opens another copy.
-  app.on('second-instance', () => {
+  app.on('second-instance', (_: unknown, __: unknown, ___: unknown, asked: unknown) => {
     // Setup closes the app when it is done, which would close an extra copy too.
     if (preparing) {
       return
@@ -289,7 +315,7 @@ if (app.requestSingleInstanceLock()) {
     const from = Date.now()
     ready
       .then(async editor => {
-        await openCopy(editor, from, {})
+        await openCopy(editor, from, {}, isMemory(asked))
         return editor
       })
       .catch(warn)
