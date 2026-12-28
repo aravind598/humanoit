@@ -408,3 +408,48 @@ test('a surface child stages only the current owned native prop cut', async () =
   assert.equal(layer.reviewAttachmentChild(rebuilt, posed).kind, 'unavailable')
   assert.equal(final.apply(parent, attachment).kind, 'unavailable')
 }).catch(assert.ifError)
+
+// Cached playback reads the reviewed corners from the drawn parent, so a section worker must keep
+// the live cut's triangle order and vertex count through the sample it stores and decodes.
+test('a motion sample keeps the reviewed cut order and count', async () => {
+  const {createTailored} = await import('../../src/clothing/tailored.js'),
+    {encodePreview} = await import('../../src/motion/preview-encode.js'),
+    {previewDecoder} = await import('../../src/motion/preview-decode.js'),
+    {body, frame} = synthetic()
+  body.jointNames.push('hand_l', 'upperarm_l')
+  const {templates, templateRotations} = await import('../../src/posing/templates.js')
+  for (const template of Object.values(templates)) {
+    body.jointNames.push(...Object.keys(templateRotations(template)).filter(name => !body.jointNames.includes(name)))
+  }
+  while (body.jointNames.length < 342) {
+    body.jointNames.push(`joint${body.jointNames.length}`)
+  }
+  const joints = new Float32Array(3 * body.jointNames.length)
+  joints.set([...frame.joints, 0.7, 1, 0, 0.2, 1, 0])
+  const rotations = Float32Array.from(body.jointNames.flatMap(() => [0, 0, 0, 1])),
+    rest = {positions: frame.positions, joints, rotations},
+    reference = {...frame, joints, rotations, rest, restPositions: frame.positions, skin: {offsets: [0, 1, 2, 3, 4, 5, 6, 7, 8], jointIds: [7, 7, 7, 7, 8, 8, 8, 8], weights: [1, 1, 1, 1, 1, 1, 1, 1]}},
+    wearer = {...body, anchor: frame.positions, parents: body.jointNames.map(() => -1)},
+    item = createGarment('projectGarment', {geometry: {version: 1, parts: [{region: 'fabric', positions: [125, 70, 0, -125, 70, 0, 125, 180, 15, -125, 180, 0], indices: [0, 1, 2, 2, 1, 3]}]}}),
+    cut = cutPanels(wearer, reference, item),
+    worker = createTailored({...wearer, dynamicPreview: true}, item, {identity: () => reference})
+  worker.update(reference, item, 0)
+  const head = {anchor: joints, teeth: joints, eyeLeft: joints, eyeRight: joints, lashes: joints, raw: joints},
+    encode = encodePreview()
+  /** @type {unknown} */
+  const sample = encode({...reference, head, dynamics: {loads: [0, 0]}}, worker.group.children.map(/** @param {unknown} mesh */ mesh => ({mesh, id: 'panel'})))
+  assert.ok(typeof sample === 'object' && sample !== null && 'layout' in sample)
+  const {layout} = sample
+  assert.ok(typeof layout === 'object' && layout !== null && 'meshes' in layout && Array.isArray(layout.meshes))
+  /** @type {unknown} */
+  const drawn = layout.meshes.at(0)
+  assert.ok(typeof drawn === 'object' && drawn !== null && 'index' in drawn && 'count' in drawn)
+  assert.deepEqual(drawn.index, cut.indices)
+  assert.equal(drawn.count, cut.positions.length / 3)
+  Object.assign(sample, {id: 0})
+  /** @type {unknown} */
+  const decoded = previewDecoder({anchor: frame.positions, triangles: body.triangles}, [sample], [layout], 3, undefined, 0, [item])({index: 1, buffer: undefined, boundary: undefined, hidden: undefined})
+  assert.ok(typeof decoded === 'object' && decoded !== null && 'positions' in decoded && Array.isArray(decoded.positions))
+  assert.deepEqual(decoded.positions.at(6), worker.positions)
+  worker.dispose()
+}).catch(assert.ifError)

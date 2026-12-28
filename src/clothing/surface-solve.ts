@@ -1,4 +1,4 @@
-import {Group, Matrix4, Mesh, Object3D, Quaternion, Vector3} from 'three'
+import {BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, Object3D, Quaternion, Vector3} from 'three'
 import {isCallable, isFields} from './rigid-seat.ts'
 import {meshComparison, sameComparison} from './mesh-snapshot.js'
 import {readSurfaceAttachment, type SurfaceAttachment, verifySurfaceAttachment} from './surface-attachment.ts'
@@ -6,6 +6,7 @@ import {readSurfaceAttachment, type SurfaceAttachment, verifySurfaceAttachment} 
 type Fields = Readonly<Record<string, unknown>>
 type Items = readonly unknown[]
 type Current = () => Items
+type Points = Readonly<ArrayLike<number>>
 type Records = Readonly<{get: (id: string) => unknown}>
 type Pair = Readonly<{
   child: Fields
@@ -14,8 +15,11 @@ type Pair = Readonly<{
   layer: Fields
   parentMesh: object
   childMesh: object
+  /** Vertices of the drawn cached parent, when the live parent is hidden behind it. */
+  displayed: Points | undefined
 }>
 type Read = (pair: Pair) => Matrix4 | undefined
+type Sample = (displayed?: Points) => unknown
 type Proof = Readonly<{record: string; pending: Items; sample: Read}>
 
 const identity = new Quaternion(),
@@ -39,7 +43,65 @@ const identity = new Quaternion(),
     return mesh.parent === group && mesh.visible && nativeSpace(mesh) ? mesh : undefined
   }
 
-function pairOf(items: Items, child: Fields, records: Records, root: unknown): Pair | undefined {
+// Cached playback draws its own copy of the parent. It may only drive the decoration while it keeps
+// the live cut's triangles and vertex count, which the reviewed corners index.
+const sameCuts = new WeakMap<object, unknown>(),
+  // Both index buffers are fixed for a layout, so compare each pair once.
+  sameCut = (drawn: unknown, cut: unknown): boolean => {
+    if (!(drawn instanceof Uint32Array) || !(cut instanceof Uint32Array)) {
+      return false
+    }
+    if (sameCuts.get(drawn) === cut) {
+      return true
+    }
+    const same = drawn.length === cut.length && drawn.every((value, i) => value === cut.at(i))
+    if (same) {
+      sameCuts.set(drawn, cut)
+    }
+    return same
+  },
+  drawnPoints = (mesh: unknown, source: unknown): Points | undefined => {
+    if (!(mesh instanceof Mesh) || !mesh.visible || !nativeSpace(mesh) || !(source instanceof Mesh)) {
+      return undefined
+    }
+    const geometry: unknown = mesh.geometry,
+      live: unknown = source.geometry
+    if (!(geometry instanceof BufferGeometry) || !(live instanceof BufferGeometry)) {
+      return undefined
+    }
+    const drawn: unknown = geometry.getAttribute('position'),
+      solved: unknown = live.getAttribute('position')
+    if (
+      !(drawn instanceof BufferAttribute) ||
+      !(solved instanceof BufferAttribute) ||
+      !(drawn.array instanceof Float32Array) ||
+      drawn.array.length !== solved.array.length ||
+      !sameCut(geometry.getIndex()?.array, live.getIndex()?.array)
+    ) {
+      return undefined
+    }
+    return drawn.array
+  },
+  cachedPoints = (preview: unknown, root: unknown, id: unknown, live: unknown): Points | undefined => {
+    if (!(preview instanceof Group) || preview.parent !== root || !preview.visible || !nativeSpace(preview)) {
+      return undefined
+    }
+    const copies = preview.children.filter(
+      (mesh: Readonly<{userData: Fields}>) => mesh.userData.previewGarmentId === id
+    )
+    return copies.length === 1 ? drawnPoints(copies.at(0), live) : undefined
+  }
+
+const cachedPair = (pair: Pair, displayed: Points | undefined): Pair | undefined =>
+  displayed && {...pair, displayed}
+
+function pairOf(
+  items: Items,
+  child: Fields,
+  records: Records,
+  root: unknown,
+  preview: unknown
+): Pair | undefined {
   const link = child.surfaceAttachment
   if (
     !(root instanceof Object3D) ||
@@ -66,9 +128,12 @@ function pairOf(items: Items, child: Fields, records: Records, root: unknown): P
     layer = layerOf(records.get(child.id), child),
     parentMesh = liveMesh(owner?.group, root),
     childMesh = liveMesh(layer?.group, root)
-  return owner && layer && owner.group instanceof Group && owner.group.visible && parentMesh && childMesh
-    ? {child, parent, owner, layer, parentMesh, childMesh}
-    : undefined
+  if (!(owner && layer && owner.group instanceof Group && parentMesh && childMesh)) {
+    return undefined
+  }
+  const pair = {child, parent, owner, layer, parentMesh, childMesh, displayed: undefined}
+  // A visible live parent is what is on screen. A hidden one is stood in for by its cached copy.
+  return owner.group.visible ? pair : cachedPair(pair, cachedPoints(preview, root, link.owner, parentMesh))
 }
 
 // Temporary stills rebuild the outfit: one reader per owner, checked against the verified source.
@@ -89,11 +154,11 @@ const inputs = ({parent, child}: Pair): Items =>
     })),
   stamp = (items: Items): unknown => meshComparison({wardrobe: {items}}),
   samples = (current: Current, input: unknown, link: SurfaceAttachment): Read => {
-    const readers = new WeakMap<object, {pair: Pair; sample: () => unknown}>(),
+    const readers = new WeakMap<object, {pair: Pair; sample: Sample}>(),
       {owner: id, region, part, triangle, sites} = link,
       version = globalThis.crypto.randomUUID(),
       // A refused review is retried on the next solve.
-      review = (owner: Fields): (() => unknown) | undefined => {
+      review = (owner: Fields): Sample | undefined => {
         const face = isCallable(owner.reviewFace)
           ? owner.reviewFace({owner: id, region, part, triangle, sites, version}, () => ({
               version,
@@ -117,7 +182,7 @@ const inputs = ({parent, child}: Pair): Items =>
         reader = {pair, sample}
         readers.set(pair.owner, reader)
       }
-      const result = reader.sample()
+      const result = reader.sample(pair.displayed)
       return isFields(result) && result.kind === 'ready' && result.transform instanceof Matrix4
         ? result.transform
         : undefined
@@ -246,10 +311,11 @@ function surfaceSolve(editor: unknown): Solver {
     },
     finish: (records, frame): void => {
       const stage = isFields(editor) ? editor.stage : undefined,
-        root = isFields(stage) && isFields(stage.figure) ? stage.figure.group : undefined
+        root = isFields(stage) && isFields(stage.figure) ? stage.figure.group : undefined,
+        preview = isFields(frame) && isFields(frame.preview) ? frame.preview.group : undefined
       for (const child of items) {
         if (isFields(child) && typeof child.id === 'string' && Object.hasOwn(child, 'surfaceAttachment')) {
-          const pair = pairOf(items, child, records, root),
+          const pair = pairOf(items, child, records, root, preview),
             delta = pair && checks.check(child.id, pair)
           if (pair && delta && publish(pair, frame, delta)) {
             shown.add(child.id)
