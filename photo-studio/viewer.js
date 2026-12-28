@@ -1,13 +1,15 @@
 import {reflectionSession} from './reflection-session.js'
 import {bindControls, bindLive} from './controls.ts'
 import {StudioTracer} from './advanced.ts'
+import {checkGLB} from './contract.js'
+import {addClassicLamps} from './lighting.ts'
+import {bindPortrait, PortraitLook} from './portrait.ts'
 import {lifetime} from './lifetime.js'
 import {releaseScene} from './scene-resources.js'
 import {framing} from './framing.js'
 const resources=lifetime()
 import * as T from 'three/webgpu'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
-import {checkGLB,lamps} from './contract.js'
 
 const $=id=>document.getElementById(id)
 const status=document.querySelector('output'),dialog=document.querySelector('dialog')
@@ -65,17 +67,14 @@ async function start(snapshot){
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(31,1,.01,20)
   scene.add(root)
   scene.background=new T.Color(0)
-  for(const [rgb,power,position] of lamps){
-    const light=new T.DirectionalLight(rgb,power)
-    light.position.fromArray(position)
-    scene.add(light)
-  }
+  addClassicLamps(scene)
   const canvas=renderer.domElement
   canvasHost.append(canvas)
   let full=false,yaw=.28,moving=false,dirty=true,px=512
   const live = reflectionSession()
   const target=()=>full?center:head
   const studio = new StudioTracer(renderer, () => ({moving, px, revision}), {camera, center, scene, size})
+  const look = new PortraitLook(renderer, scene, camera, studio)
   function change(){
     revision++
     dirty=true
@@ -83,9 +82,10 @@ async function start(snapshot){
     $('save').disabled=true
     const radius=full?Math.max(size.x,size.y,size.z)*2.14:Math.max(.48*size.y,.65)
     camera.position.set(Math.sin(yaw)*radius,0,Math.cos(yaw)*radius).add(target())
+    look.lens(target())
     camera.lookAt(target())
     camera.updateMatrixWorld()
-    studio.present(live.active, () => {
+    look.present(live.active, () => {
       live.move()
       studio.showLiveStatus()
     })
@@ -114,6 +114,7 @@ async function start(snapshot){
     key
   })
   controls()
+  bindPortrait(look, {resources, refresh: controls, tracer: studio, px: () => px, change})
   bindControls({
     state: () => ({yaw, moving, px, revision, building, disposed}),
     update: patch => {
@@ -129,7 +130,7 @@ async function start(snapshot){
     change,
     refresh: controls,
     live,
-    tracer: studio,
+    tracer: look.tracer(() => px),
     camera: () => ({position: camera.position.toArray(), target: target().toArray()}),
     snapshot,
     key
@@ -137,6 +138,7 @@ async function start(snapshot){
   while(!disposed){
     await tracer.frame(next)
     if(disposed||building||request||dialog.open)continue
+    dirty = look.rest(dirty, px)
     if(live.active){
       try{
         if(live.frame(camera)){

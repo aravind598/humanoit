@@ -135,10 +135,13 @@ class LiveSwitch {
   public refresh(): void {
     const {px, building} = this.#panel.state()
     const {active} = this.#panel.live
+    // A still uses the classic lamps and lens, so it waits until the portrait look is off.
+    const {checked} = element('#portrait')
     const state = liveControlState(this.#allowed, px, building)
     element('#liveOption').hidden = state.hidden
     element('#liveHint').hidden = !state.hint
     element('#live').disabled = state.disabled
+    element('#portrait').disabled = building || active
     const {key} = this.#panel
     const still = typeof key === 'string' && key !== '' ? ' or a Cycles OptiX still.' : '.'
     element('#guide').textContent = active
@@ -147,7 +150,7 @@ class LiveSwitch {
     for (const id of ['#face', '#body']) {
       element(id).disabled = building
     }
-    element('#render').disabled = building || active
+    element('#render').disabled = building || active || checked
     element('#size').disabled = building || active
   }
 
