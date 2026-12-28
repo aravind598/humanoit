@@ -315,33 +315,20 @@ const deferredImport = () => {
   })
   return {promise, resolve: finish, reject: fail}
 }
-/**
- * @param {unknown} value - The imported playback module.
- * @returns {value is {motionPlayback: (ctx: object) => unknown}} Whether playback is callable.
- */
+/** @type {(value: unknown) => value is {motionPlayback: (ctx: object) => unknown}} */
 const isPlaybackModule = value =>
   typeof value === 'object' &&
   value !== null &&
   'motionPlayback' in value &&
   typeof value.motionPlayback === 'function'
 
-/**
- * @param {unknown} value - The playback controller returned by the module.
- * @returns {value is {panel: () => unknown, stop: (redraw: boolean) => void, readonly playing: boolean, readonly id: string, hasClip: (id: string) => boolean}} Testable controls.
- */
+/** @type {(value: unknown) => value is {panel: () => unknown, stop: (redraw?: boolean) => void, cancelPreview: () => void, startRoutine: () => void, readonly playing: boolean, readonly id: string, hasClip: (id: string) => boolean}} */
 const isPlayback = value =>
   typeof value === 'object' &&
   value !== null &&
-  'panel' in value &&
-  typeof value.panel === 'function' &&
-  'stop' in value &&
-  typeof value.stop === 'function' &&
+  ['panel', 'stop', 'cancelPreview', 'startRoutine', 'hasClip'].every(key => key in value) &&
   'playing' in value &&
-  typeof value.playing === 'boolean' &&
-  'id' in value &&
-  typeof value.id === 'string' &&
-  'hasClip' in value &&
-  typeof value.hasClip === 'function'
+  'id' in value
 
 // Real Library panel callbacks with the picker, decoder and preview boundaries
 // replaced. Explicit entry signals prevent the test from racing its own stubs.
@@ -358,8 +345,7 @@ const libraryImportRace = async context => {
   /** @type {object[]} */
   const bakedModels = []
   let redraws = 0
-  let previewStopFailure = false
-  /** @type {(() => void) | null} */
+  /** @type {(() => unknown) | null} */
   let onPreviewStopFailure = null
   const clip = {length: 1, fps: 30, frames: 30, external: true, body: true}
   /** @type {() => ReturnType<typeof deferredImport<Readonly<File> | null>>} */
@@ -379,9 +365,10 @@ const libraryImportRace = async context => {
     previews,
     bakedModels,
     stopPreview: () => {
-      if (previewStopFailure) {
-        previewStopFailure = false
-        onPreviewStopFailure?.()
+      const failure = onPreviewStopFailure
+      if (failure !== null) {
+        onPreviewStopFailure = null
+        failure()
         throw new Error('Current preview setup failure')
       }
     },
@@ -402,14 +389,19 @@ const libraryImportRace = async context => {
       return decoded
     },
     clip,
-    player: {task: ''}
+    player: {
+      task: '',
+      /** @type {(id: string) => Promise<void>} */
+      play: async id => {
+        await Promise.reject(new Error(id))
+      }
+    }
   }
   // Resolve these dependencies only for this instance of the playback module.
   // Other tests retain their own loader and actual modules.
   const fixtureCode = 'const f = globalThis.humanoitLibraryFixture;'
   /** @type {Readonly<Record<string, string>>} */
   const mocks = {
-    './motion.css': '',
     './ui.js': String.raw`${fixtureCode}
       const node = () => {
         const child = {textContent:'', dataset:{}}
@@ -424,7 +416,7 @@ const libraryImportRace = async context => {
       export const readFile=()=>f.pick()
     `,
     '../motion/external.js': `${fixtureCode}export const readMotion=(_,name)=>f.decode(name); export const readSomaMotion=()=>({...f.clip,soma:true,bind(){}})`,
-    './preview-bake.js': `${fixtureCode}export const previewBake=()=>({stop:()=>f.stopPreview(),pending:false,request(_,options){f.previews.push(options.take.label)}})`,
+    './preview-bake.js': `${fixtureCode}export const previewBake=()=>({stop:()=>f.stopPreview(),pending:false,request(_,options){if(options.take)f.previews.push(options.take.label)}})`,
     './prompt-panel.js': `${fixtureCode}export const promptPanel=(_,player)=>{f.player=player;return ()=>null}`,
     './voice-panel.js': 'export const voiceLibrary=()=>({})',
     './preferences.js': 'export const pref=(_,fallback)=>fallback, setPref=()=>{}, preference=()=>false',
@@ -459,21 +451,18 @@ const libraryImportRace = async context => {
     cancelAnimationFrame: ignore,
     requestAnimationFrame: () => 1
   }
-  const previous = Object.keys(globals).map(key => ({
-    key,
-    descriptor: Object.getOwnPropertyDescriptor(globalThis, key)
-  }))
   context.after(() => {
     hooks.deregister()
-    for (const {key, descriptor} of previous) {
+  })
+  for (const [key, value] of Object.entries(globals)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key)
+    context.after(() => {
       if (descriptor === undefined) {
         Reflect.deleteProperty(globalThis, key)
       } else {
         Object.defineProperty(globalThis, key, descriptor)
       }
-    }
-  })
-  for (const [key, value] of Object.entries(globals)) {
+    })
     Object.defineProperty(globalThis, key, {value, configurable: true})
   }
   /** @type {unknown} */
@@ -488,10 +477,12 @@ const libraryImportRace = async context => {
     tab: 'Animation',
     sub: 'Library',
     loading: false,
+    dom: {references: {active: false}},
+    updateView: ignore,
     runtime: {root: {}},
     eyes: {mode: 'off', set: ignore},
     stage: {update: ignore},
-    dynamics: {compare: ignore, active: ignore, hasGarments: ignore},
+    dynamics: {compare: ignore, active: ignore, hasGarments: ignore, update: ignore},
     panel: () => {
       redraws += 1
     },
@@ -507,28 +498,27 @@ const libraryImportRace = async context => {
   motion.panel()
   const launch = buttons.get('Import GLB, FBX or bake')
   const soma = buttons.get('Import SOMA-X motion')
-  assert.ok(launch)
-  assert.ok(soma)
+  assert.ok(launch && soma)
   /** @param {string} name */
   const file = name => new globalThis.File([], name)
   /** @param {Readonly<File>} picked */
   const chooseFile = picked => {
     picks.push(Promise.resolve(picked))
   }
-  const older = holdFile()
-  picks.push(older.promise)
-  const first = launch()
+  const openPicker = (button = launch) => {
+    const held = holdFile()
+    picks.push(held.promise)
+    return {resolve: held.resolve, reject: held.reject, run: button()}
+  }
+  const older = openPicker()
   chooseFile(file('new.fbx'))
   await launch()
   assert.equal(motion.playing, true)
   older.resolve(file('old.glb'))
-  await first
+  await older.run
   assert.deepEqual(previews, ['new.fbx'])
-  assert.equal(motion.playing, true)
-  assert.equal(redraws, 1)
-  assert.equal(motion.id, 'Local1')
-  assert.equal(motion.hasClip('Local2'), false)
-  assert.deepEqual(errors, [])
+  assert.deepEqual([motion.playing, redraws, motion.id], [true, 1, 'Local1'])
+  assert.deepEqual([motion.hasClip('Local2'), errors], [false, []])
   const read = holdBytes()
   const reading = holdSignal()
   const delayed = file('old.uhmotion')
@@ -550,7 +540,7 @@ const libraryImportRace = async context => {
   assert.equal(bakedModels.length, 0)
   assert.equal(redraws, 1)
   /** @param {string} name */
-  const holdParser = name => {
+  const importing = async name => {
     const parser = holdClip()
     const parsing = holdSignal()
     parsers.set(name, {
@@ -560,80 +550,69 @@ const libraryImportRace = async context => {
       pending: parser.promise
     })
     chooseFile(file(name))
-    return {parser, entered: parsing.promise}
+    const run = launch()
+    await parsing.promise
+    return {
+      parser,
+      run,
+      finish: async () => {
+        parser.resolve(clip)
+        await run
+      }
+    }
   }
-  const {parser, entered} = holdParser('old.glb')
-  const third = launch()
-  await entered
+  const third = await importing('old.glb')
   chooseFile(file('newer.glb'))
   await launch()
-  parser.resolve(clip)
-  await third
+  await third.finish()
   assert.deepEqual(previews, ['new.fbx', 'newer.glb'])
-  assert.equal(motion.playing, true)
-  assert.equal(redraws, 2)
-  assert.equal(motion.id, 'Local2')
-  assert.equal(motion.hasClip('Local3'), false)
-  const {parser: failure, entered: failing} = holdParser('failed.fbx')
-  const fourth = launch()
-  await failing
+  assert.deepEqual([motion.playing, redraws, motion.id, motion.hasClip('Local3')], [true, 2, 'Local2', false])
+  const fourth = await importing('failed.fbx')
   motion.stop(false)
   ctx.s = createState()
-  failure.reject(new Error('Old decoder failure'))
-  await fourth
+  fourth.parser.reject(new Error('Old decoder failure'))
+  await fourth.run
   assert.deepEqual(errors, [])
-  const {parser: genuine, entered: genuineEntered} = holdParser('current.glb')
-  const failedCurrent = launch()
-  await genuineEntered
-  genuine.reject(new Error('Current decoder failure'))
-  await failedCurrent
+  const failedCurrent = await importing('current.glb')
+  failedCurrent.parser.reject(new Error('Current decoder failure'))
+  await failedCurrent.run
   assert.deepEqual(errors, ['Current decoder failure'])
   chooseFile(file('current.uhmotion'))
   await launch()
   assert.deepEqual(bakedModels, [ctx.model, ctx.model])
   assert.deepEqual(previews, ['new.fbx', 'newer.glb', 'current.uhmotion'])
-  const somaPicker = holdFile()
-  picks.push(somaPicker.promise)
-  const pendingSoma = soma()
+  const somaPicker = openPicker(soma)
   motion.stop(false)
   ctx.s = createState()
   somaPicker.resolve(file('old.json'))
-  await pendingSoma
+  await somaPicker.run
   assert.equal(redraws, 3)
   chooseFile(file('current.json'))
   await soma()
-  assert.equal(redraws, 4)
-  assert.deepEqual(errors, ['Current decoder failure'])
-  assert.equal(notices.length, 0)
+  assert.deepEqual([redraws, errors, notices], [4, ['Current decoder failure'], []])
   // A stale picker must not emit the size warning or pause a newer clip.
-  const staleLargePicker = holdFile()
-  picks.push(staleLargePicker.promise)
-  const staleLarge = launch()
+  const staleLarge = openPicker()
   chooseFile(file('last.fbx'))
   await launch()
   const oversized = file('large.glb')
   Object.defineProperty(oversized, 'size', {value: 256_000_001})
-  staleLargePicker.resolve(oversized)
-  await staleLarge
+  staleLarge.resolve(oversized)
+  await staleLarge.run
   assert.equal(notices.length, 0)
   assert.equal(motion.playing, true)
   chooseFile(oversized)
   await launch()
-  assert.deepEqual(notices, ['Choose a GLB or FBX motion file up to 256 MB.'])
-  assert.equal(motion.playing, true)
-  assert.equal(redraws, 5)
-  assert.equal(motion.hasClip('Local6'), false)
+  const warning = 'Choose a GLB or FBX motion file up to 256 MB.'
+  assert.deepEqual([notices, motion.playing, redraws, motion.hasClip('Local6')], [[warning], true, 5, false])
   // Reject a cancelled or stale picker without reporting an old error.
-  const stalePicker = holdFile()
-  picks.push(stalePicker.promise)
-  const dropped = launch()
+  const stalePicker = openPicker()
   motion.stop(false)
   ctx.s = createState()
   stalePicker.reject(new Error('Old picker failure'))
-  await dropped
+  await stalePicker.run
   assert.deepEqual(errors, ['Current decoder failure'])
   // A setup error after start advances the task still belongs to this import.
-  previewStopFailure = true
+  onPreviewStopFailure = ignore
   chooseFile(file('setup-error.glb'))
   await launch()
   assert.deepEqual(errors, ['Current decoder failure', 'Current preview setup failure'])
@@ -651,17 +630,12 @@ const libraryImportRace = async context => {
       ctx.model = {rest: {}}
     })
   }
-  previewStopFailure = true
   chooseFile(file('abandoned-setup.glb'))
   await launch()
   assert.deepEqual(errors, ['Current decoder failure', 'Current preview setup failure'])
-  assert.equal(motion.id, retryId)
-  assert.equal(motion.playing, false)
-  assert.equal(previews.at(-1), 'retry.glb')
+  assert.deepEqual([motion.id, motion.playing, previews.at(-1)], [retryId, false, 'retry.glb'])
   // A picker that yields no usable file leaves the running import and prompt jobs alone.
-  const {parser: kept, entered: keeping} = holdParser('kept.glb')
-  const keptImport = launch()
-  await keeping
+  const kept = await importing('kept.glb')
   const {task} = fixture.player
   picks.push(Promise.resolve(null))
   await launch()
@@ -670,42 +644,69 @@ const libraryImportRace = async context => {
   picks.push(Promise.resolve(null))
   await soma()
   assert.equal(fixture.player.task, task)
-  kept.resolve(clip)
-  await keptImport
+  await kept.finish()
   assert.equal(previews.at(-1), 'kept.glb')
   // A picker already open outlives the first import starting playback.
-  const {parser: slow, entered: starting} = holdParser('first.glb')
-  const earlier = launch()
-  await starting
-  const openPicker = holdFile()
-  picks.push(openPicker.promise)
-  const later = launch()
-  slow.resolve(clip)
-  await earlier
+  const earlier = await importing('first.glb')
+  const later = openPicker()
+  await earlier.finish()
   assert.equal(previews.at(-1), 'first.glb')
-  openPicker.resolve(file('second.glb'))
-  await later
+  later.resolve(file('second.glb'))
+  await later.run
   assert.equal(previews.at(-1), 'second.glb')
   // Choosing a file outdates an older prompt job. Leaving the page without stopping keeps the file.
   const beforeChoice = fixture.player.task
-  const {parser: away, entered: leaving} = holdParser('away.glb')
-  const awayImport = launch()
-  await leaving
+  const away = await importing('away.glb')
   assert.notEqual(fixture.player.task, beforeChoice)
   ctx.tab = 'Pose'
-  away.resolve(clip)
-  await awayImport
+  await away.finish()
   assert.equal(previews.at(-1), 'away.glb')
-  const {parser: broken, entered: breaking} = holdParser('broken.glb')
-  const brokenImport = launch()
-  await breaking
-  broken.reject(new Error('Error after leaving'))
-  await brokenImport
+  const broken = await importing('broken.glb')
+  broken.parser.reject(new Error('Error after leaving'))
+  await broken.run
   assert.deepEqual(errors.slice(-1), ['Error after leaving'])
   // SOMA-X still requires the Library page.
   const awayId = motion.id
   chooseFile(file('away.json'))
   await soma()
   assert.equal(motion.id, awayId)
+  ctx.tab = 'Animation'
+  // A redraw refits the model and a PNG capture holds loading: the file is still taken.
+  const redrawn = await importing('redrawn.glb')
+  ctx.model = {rest: {}}
+  await redrawn.finish()
+  assert.equal(previews.at(-1), 'redrawn.glb')
+  const captured = await importing('captured.glb')
+  const next = `Local${Number(motion.id.slice('Local'.length)) + 1}`
+  ctx.loading = true
+  await captured.finish()
+  ctx.loading = false
+  assert.equal(motion.hasClip(next), true)
+  // A file chosen after a prompt clip starts is the newest selection.
+  const chosen = openPicker()
+  await fixture.player.play(retryId)
+  chosen.resolve(file('chosen.glb'))
+  await chosen.run
+  assert.equal(previews.at(-1), 'chosen.glb')
+  // Playback that starts after the file was chosen is newer than the file.
+  const outplayed = await importing('outplayed.glb')
+  await fixture.player.play(retryId)
+  await outplayed.finish()
+  assert.equal(motion.id, retryId)
+  assert.equal(previews.at(-1), 'retry.glb')
+  // Navigation ends only the preview; Stop and a dynamic routine end the import.
+  const navigated = await importing('navigated.glb')
+  motion.stop()
+  await navigated.finish()
+  assert.equal(previews.at(-1), 'navigated.glb')
+  const cancelled = await importing('cancelled.glb')
+  motion.cancelPreview()
+  await cancelled.finish()
+  assert.equal(previews.at(-1), 'navigated.glb')
+  const routine = await importing('routine.glb')
+  ctx.tab = 'Body'
+  motion.startRoutine()
+  await routine.finish()
+  assert.equal(previews.at(-1), 'navigated.glb')
 }
 await test('Library import ownership survives delayed picker, reads and decoders', libraryImportRace)

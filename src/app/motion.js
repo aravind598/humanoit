@@ -227,6 +227,9 @@ export function motionPlayback(ctx){
   // capture signal owns the camera and decoder, including pending opens.
   /** @type {AbortController|null|undefined} */
   let capture
+  // Stop and project setup end every earlier Library import. Newer playback
+  // ends only one whose file is already chosen, never an open picker.
+  let importRequest=0,importOwner=0,importStop=0,activeImport=0
   function beginCapture(){
     stop()
     const controller=capture=new AbortController()
@@ -247,6 +250,9 @@ export function motionPlayback(ctx){
     }}
   }
   function stop(redraw=true,cancel=false){
+    if (cancel || !redraw) {
+      importStop = importRequest
+    }
     capture?.abort()
     capture=null
     pause()
@@ -312,8 +318,7 @@ export function motionPlayback(ctx){
     ctx.error(Error(support.reason))
     return false
   }
-  /** @param {(token: number) => void} [ownTask] - Receives the playback task at handoff. */
-  async function start(id=selected,dir=1,/** @type {unknown} */ seconds=null,ownTask){
+  async function start(id=selected,dir=1,/** @type {unknown} */ seconds=null,imported=false){
     if(capture||!canPlay(clips[id]))return
     if((id==='Voice'?!voicePage()||!voice.item:id===paired?!sequences.available():!Object.hasOwn(clips,id))||ctx.loading)return
     if(!footMotion(clips[id])&&ctx.s.engine!=='epic')return
@@ -323,7 +328,9 @@ export function motionPlayback(ctx){
     pause()
     cancelAnimationFrame(waiting);waiting=0
     const token=++task
-    ownTask?.(token)
+    if (!imported) {
+      activeImport = 0
+    }
     if(id==='Voice'){
       if(!same)beforeVoice=selected
     }
@@ -443,32 +450,28 @@ export function motionPlayback(ctx){
       else if(!suspended&&forceStill&&!ctx.footLift?.active)ctx.dynamics.enter()
     }
   }
-  let importRequest=0,importOwner=0,newestImport={task:0}
-  // Both Library pickers share ownership. A playback task or project change
-  // also invalidates the request, even when no newer file was chosen.
+  // Both Library pickers share ownership, claimed once a usable file is chosen.
+  // SOMA-X also keeps its fitted model, loading and Library page checks.
   function beginLibraryImport(/** @type {boolean} */ libraryOnly=false) {
     const request=++importRequest,token=task,model=ctx.model,state=ctx.s
-    const own=newestImport={task:token}
+    let claimed=false
     /** @type {unknown} */
     const editor = ctx
-    const current=()=>request>=importOwner&&task===own.task&&
-      typeof editor==='object'&&editor!==null&&'model' in editor&&editor.model===model&&'s' in editor&&editor.s===state&&
-      !('loading' in editor&&Boolean(editor.loading))&&!capture&&
-      (!libraryOnly||'tab' in editor&&editor.tab==='Animation'&&'sub' in editor&&editor.sub==='Library')
+    const current=()=>request>importStop&&request>=importOwner&&(!claimed||activeImport===request)&&
+      typeof editor==='object'&&editor!==null&&'s' in editor&&editor.s===state&&!capture&&
+      (!libraryOnly||(claimed||task===token)&&'model' in editor&&editor.model===model&&
+      !('loading' in editor&&Boolean(editor.loading))&&
+      'tab' in editor&&editor.tab==='Animation'&&'sub' in editor&&editor.sub==='Library')
     /** @type {unknown} */
     const capturedModel = model
-    // Follow only the exact task allocated by start, not a later playback.
-    const ownTask = (/** @type {number} */ playbackToken) => {
-      // An open newer picker survives this import starting.
-      if (newestImport.task === own.task) {
-        newestImport.task = playbackToken
-      }
-      own.task=playbackToken
+    const claim = () => {
+      claimed = true
+      importOwner = activeImport = request
     }
-    return {current, model: capturedModel, ownTask, claim:()=>{importOwner=request}}
+    return {current, model: capturedModel, claim}
   }
   async function addSoma(){
-    const {current, model, ownTask, claim} = beginLibraryImport(true)
+    const {current, model, claim} = beginLibraryImport(true)
     const file=await readFile('.json')
     if(!file||!current())return
     claim()
@@ -482,11 +485,11 @@ export function motionPlayback(ctx){
       const id='Local'+(++serial)
       clips[id]={...clip,id,label:file.name}
       ctx.panel(true)
-      await start(id,0,0,ownTask)
+      await start(id,0,0,true)
     }catch(e){if(current())ctx.error(e)}
   }
   async function addFile(){
-    const {current, ownTask, claim} = beginLibraryImport()
+    const {current, claim} = beginLibraryImport()
     try{
       /** @type {unknown} */
       const picked = await readFile('.glb,.fbx,.uhmotion')
@@ -509,7 +512,7 @@ export function motionPlayback(ctx){
       }
       const id=addClip(item,file.name)
       ctx.panel(true)
-      await start(id,1,0,ownTask)
+      await start(id,1,0,true)
     } catch (error) {
       if (current() && canReportLibraryError(ctx)) {
         ctx.error(error)
@@ -870,6 +873,7 @@ export function motionPlayback(ctx){
     if(ctx.s.engine!=='epic'||ctx.tab!==(garmentTest?'Clothing':'Body')||ctx.comparing||ctx.dom.references.active)return
     if(!dynamic){
       if(enabled||loading)stop()
+      activeImport=0
       clothing=garmentTest
       dynamic=true;loading=true;time=at
       syncPanel=paintStrip=()=>{}

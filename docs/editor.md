@@ -186,7 +186,7 @@ To match a photo, work on the fringe separately or keep a style in your projects
 2. To settle the cloth, install the [optional cloth tools](companion.md#optional-models-and-solvers) first. On a supported Mac, run `npm run setup:cloth` from the checkout. With the garment selected, choose **Bake drape**. After a fit change, choose **Rebake**.
 3. Open **Animation → Library**, play **Idle**, then pause. Choose **Keep this frame** to save the pose with the character. During a preview, <kbd>Space</kbd> toggles playback and <kbd>Esc</kbd> restores the previous pose.
 
-To preview a local animation, choose **Import GLB, FBX or bake**. GLB and FBX clips can be up to 256 MB (256,000,000 bytes). Larger clips leave playback undisturbed. A pending import is discarded when you choose a file in a newer Library import, change clips, stop playback or switch projects. Most page changes stop playback, so they discard it too. Cancelling the newer picker, or choosing a file that is too large, leaves it running. Native `.uhmotion` bakes use their existing validation.
+To preview a local animation, choose **Import GLB, FBX or bake**. GLB and FBX clips can be up to 256 MB (256,000,000 bytes). Larger clips leave playback undisturbed. A pending import is discarded when you use Stop or <kbd>Esc</kbd>, undo, redo, switch projects, choose a pose, or keep a frame. Once you have chosen its file, it is also discarded by a newer file or by starting other playback. Changing pages or the character’s look keeps it, except for SOMA-X imports, which also need the character and Library page unchanged. Native `.uhmotion` bakes use their existing validation.
 
 To make a clip from a sentence, see [Make a motion from a prompt](prompted-motion.md).
 
