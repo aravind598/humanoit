@@ -833,6 +833,10 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
     (/** @type {Readonly<{mock: Readonly<{callCount: () => number}>}>} */ spy) => spy.mock.callCount()
   )
   assert.deepEqual(counts, [2, 1, 1, 1])
+  // Occlusion at half size, to save frame time.
+  const occluder = occlusion.mock.calls[0]?.this
+  assert.ok(occluder instanceof GTAONode)
+  assert.equal(occluder.resolutionScale, 0.5)
   // A draw that throws inside a shadow or occlusion pass must not leave Three's pass state behind.
   const drawState = () => [
     scene.background,
