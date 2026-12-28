@@ -281,6 +281,147 @@ async function checkRigidProp(options) {
   assert.equal(fittedGeometry.hasAttribute('skinWeight'), false)
 }
 
+const unsupportedSurface = /surface attachment/iu,
+  attachedProp = async () => {
+    const {source, item, panelGeometry} = await propStage({weights: 'mixed', rejoined: true, anchor: 'head'})
+    // Export must refuse even an orphan or a future link it cannot decode.
+    const child = {...item, surfaceAttachment: {version: 1, owner: 'fitted'}},
+      state = {name: 'Test', look: {}, wardrobe: {items: [child]}}
+    return {source, child, item, panelGeometry, state}
+  }
+
+async function verifySurfaceExport() {
+  const {source, child, state, panelGeometry} = await attachedProp()
+  const before = globalThis.structuredClone(state)
+  const points = [...panelGeometry.getAttribute('position').array]
+  await assert.rejects(async () => {
+    await glb(source, 'Test', 512, null, {state, textures: false})
+  }, unsupportedSurface)
+  await assert.rejects(async () => {
+    await obj(source, 'Test', state)
+  }, unsupportedSurface)
+  const {bindRigidExport} = await import('../../src/clothing/rigid-export.ts')
+  assert.throws(() => bindRigidExport(panelGeometry, {type: child.type}, child, source.figure.body), unsupportedSurface)
+  assert.throws(() => bindRigidExport(panelGeometry, child, {}, source.figure.body), unsupportedSurface)
+  assert.deepEqual(state, before)
+  assert.deepEqual([...panelGeometry.getAttribute('position').array], points)
+  assert.equal(panelGeometry.hasAttribute('skinIndex'), false)
+  assert.equal(panelGeometry.hasAttribute('skinWeight'), false)
+  child.visible = false
+  await assert.rejects(async () => {
+    await glb(source, 'Test', 512, {state}, {state: {}})
+  }, unsupportedSurface)
+}
+
+async function verifyExportAction() {
+  const {exportAsset, packAssembly} = await import('../../src/app/export.js')
+  const {source, state} = await attachedProp()
+  const save = () => assert.fail('Unexpected file delivery.'),
+    unexpected = () => {
+      throw new Error('Reached the stage or snapshot.')
+    },
+    ctx = {s: state, stage: source, snapshot: unexpected, motion: {still: unexpected}}
+  await Promise.all(
+    ['glb', 'obj', 'assembly', 'animation', 'game'].map(async kind => {
+      await assert.rejects(async () => {
+        await exportAsset(ctx, kind, save, {names: 'original', textures: false})
+      }, unsupportedSurface)
+    })
+  )
+  await assert.rejects(async () => {
+    await packAssembly(ctx)
+  }, unsupportedSurface)
+  // Measurements carry no attachment or mesh and must remain available.
+  const measures = {
+    body: {controls: [{id: 0, label: 'Height', metric: true}]},
+    model: {values: [168]},
+    s: {...state, targets: {0: 170}},
+    bounds: {}
+  }
+  /** @param {unknown} text @param {unknown} name @param {unknown} type @param {unknown} terms */
+  const readReport = async (text, name, type, terms) => {
+    assert.equal(name, 'Test.csv')
+    assert.equal(type, 'text/csv')
+    assert.deepEqual(terms, {covered: false, kind: null})
+    assert.ok(typeof text === 'string')
+    const report = await new globalThis.Blob([text]).text()
+    return report.includes('Height')
+  }
+  assert.equal(await exportAsset(measures, 'csv', readReport, {names: 'original'}), true)
+}
+
+async function verifyChangingObj() {
+  const {source, item, child} = await attachedProp()
+  /** @type {{wardrobe: {items: (typeof child | typeof item)[]}}} */
+  const state = {wardrobe: {items: [child]}}
+  const pending = obj(source, 'Test', state)
+  state.wardrobe = {items: [item]}
+  await assert.rejects(pending, unsupportedSurface)
+  assert.match(await obj(source, 'Test', state), /Panel/u)
+  const figure = {
+    ...source.figure,
+    /** @template Result @param {() => Result} collect */
+    withSourcePortrait(collect) {
+      const prepared = collect()
+      state.wardrobe = {items: [{...child, visible: false}]}
+      return prepared
+    }
+  }
+  await assert.rejects(async () => {
+    await obj({...source, figure}, 'Test', state)
+  }, unsupportedSurface)
+  assert.equal(state.wardrobe.items[0]?.visible, false)
+}
+
+async function verifyLateAttachment() {
+  const {exportAsset, packAssembly} = await import('../../src/app/export.js')
+  const {source, state, item} = await attachedProp(),
+    open = {...state, wardrobe: {items: [item]}},
+    options = {names: 'original', textures: false}
+  let sent = 0
+  /** @param {unknown} bytes */
+  const readFile = async bytes => {
+    assert.ok(bytes instanceof Uint8Array)
+    const {scene} = await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer, '')
+    assert.ok(scene.getObjectByName('Panel') instanceof T.Object3D)
+    sent += 1
+    return true
+  }
+  const ctx = {
+    stage: source,
+    resolution: 512,
+    s: open,
+    notify: () => {
+      // A second export encounters a new link after geometry preparation, before delivery.
+      if (sent === 1) {
+        open.wardrobe = state.wardrobe
+      }
+    }
+  }
+  assert.equal(await exportAsset(ctx, 'glb', readFile, options), true)
+  await assert.rejects(async () => {
+    await exportAsset(ctx, 'glb', readFile, options)
+  }, unsupportedSurface)
+  assert.equal(sent, 1)
+  assert.equal(open.wardrobe, state.wardrobe)
+  open.wardrobe = {items: [item]}
+  await assert.rejects(async () => {
+    await packAssembly({...ctx, snapshot: () => state})
+  }, unsupportedSurface)
+  const started = glb(source, 'Test', 512, null, {state: open, textures: false})
+  open.wardrobe = state.wardrobe
+  await assert.rejects(started, unsupportedSurface)
+  open.wardrobe = {items: [item]}
+  const onGarments = () => {
+    open.wardrobe = state.wardrobe
+  }
+  const duringSerialization = {state: open, textures: false, onGarments}
+  await assert.rejects(async () => {
+    await glb(source, 'Test', 512, null, duringSerialization)
+  }, unsupportedSurface)
+  assert.equal(open.wardrobe, state.wardrobe)
+}
+
 async function verifyRigidProp() {
   await checkRigidProp({weights: 'mixed', rejoined: false, anchor: 'head'})
   await checkRigidProp({weights: 'mixed', rejoined: true, anchor: 'head'})
@@ -319,6 +460,10 @@ test('global size scales the exported skin, joint and accessory together, once p
     assert.equal(source.figure.group.scale.y,1)
   }
   await t.test('rigged GLB keeps a rigid project prop on its declared joint',verifyRigidProp)
+  await t.test('GLB and OBJ refuse a surface attachment without changing source geometry', verifySurfaceExport)
+  await t.test('mesh export actions refuse surface attachments before preparing a file', verifyExportAction)
+  await t.test('a new attachment stops a pending export before delivery', verifyLateAttachment)
+  await t.test('OBJ guards both entry and portrait preparation', verifyChangingObj)
 })
 
 test('the fitted height and its target stay independent of global size',()=>{
