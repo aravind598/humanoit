@@ -259,7 +259,6 @@ const viewport = () => {
 
 // The Clothing panel drives the same connector with the face under a real viewport click.
 const panelChecks = async () => {
-  grouped()
   Object.assign(globalThis.document, {
     createElement: () => ({
       style: {},
@@ -340,6 +339,7 @@ const panelChecks = async () => {
 }
 
 const checks = async () => {
+  grouped()
   Object.defineProperty(globalThis, 'document', {configurable: true, value: {querySelector: () => null}})
   solve()
   const rest = drawn('badge')
