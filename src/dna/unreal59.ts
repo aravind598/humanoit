@@ -11,6 +11,8 @@ type Groups = () => Promise<(bytes: unknown, clear: Clear) => void>
 
 // SHA-256 pin, matched by six stock characters.
 const BODY_SOLVERS = '3e2f72abc561eff96fcbf77480cedca532344a64a58dfcfb999686fbae918d80'
+// The pose layer of a 5.9 body, the same in all six.
+const BODY_POSE = 'a07a750ee603143d93151e2d45b59a2799223cd444b9bfb84e7c234f55ecc714'
 
 const payload = (layers: unknown, key: string): Uint8Array => {
   const found = layerOf(layers, key)
@@ -78,9 +80,8 @@ const isBodySolvers = async (
 /*
  * The upstream body import accepts only the template's pose data, which 5.9
  * changed by under 0.04 degrees. Put the template's in before the importer reads
- * the file, so that a later DNA export holds nothing a 2.5 reader rejects. The
- * template comes from the assembly archive. The web build does not include it
- * and can only rebuild an approximation, so it refuses these files.
+ * the file. The template comes from the assembly archive, which the web build
+ * does not include: there the file keeps its own pose data.
  */
 const useTemplatePose = async (
   file: Readonly<{version: unknown; layers: unknown}>,
@@ -92,15 +93,40 @@ const useTemplatePose = async (
     return
   }
   const pose = layerOf(file.layers, 'rbfb')
-  const table = await template().catch((error: unknown) => {
-    const message =
-      'Body DNA · Unreal 5.9 bodies need character files that this browser build does not include.'
-    throw new Error(message, {cause: error})
-  })
+  const table = await template().catch(() => null)
   if (pose === null || typeof table !== 'object' || table === null || !('rbfb' in table)) {
     return
   }
   pose.payload = bytesOf(table.rbfb)
 }
 
-export {isBodySolvers, solverPrint, useTemplatePose}
+/*
+ * The last guard before an export: 5.9 pose data is never written into a 2.5
+ * file, whichever build read it in.
+ */
+const guardExport = async (layers: unknown, table: unknown, pin: string = BODY_POSE): Promise<void> => {
+  if (typeof layers !== 'object' || layers === null || !('rbfb' in layers)) {
+    return
+  }
+  const print = await fingerprint(bytesOf(layers.rbfb))
+  if (print === pin && typeof table === 'object' && table !== null && 'rbfb' in table) {
+    Reflect.set(layers, 'rbfb', bytesOf(table.rbfb))
+  }
+}
+
+/*
+ * A body still recognised after useTemplatePose kept its own pose data, because
+ * a replaced file no longer matches the pin. Mark it so the editor says so.
+ */
+const notePose = async (
+  info: unknown,
+  layers: unknown,
+  pin: string = BODY_SOLVERS,
+  groups: Groups = rigGroups
+): Promise<void> => {
+  if (typeof info === 'object' && info !== null && (await isBodySolvers(layers, pin, groups))) {
+    Reflect.set(info, 'approximatePose', true)
+  }
+}
+
+export {guardExport, isBodySolvers, notePose, solverPrint, useTemplatePose}

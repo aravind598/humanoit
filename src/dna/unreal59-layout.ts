@@ -54,4 +54,21 @@ const isBodyLayout = (layers: unknown): boolean => {
   return true
 }
 
-export {isBodyLayout, layerOf}
+/** The load message for a body that kept its file's pose data, otherwise null. */
+const poseNote = (result: unknown): string | null => {
+  if (typeof result !== 'object' || result === null || !('info' in result)) {
+    return null
+  }
+  const {info} = result
+  if (
+    typeof info !== 'object' ||
+    info === null ||
+    !('approximatePose' in info) ||
+    info.approximatePose !== true
+  ) {
+    return null
+  }
+  return 'Body loaded · pose data is the Unreal 5.9 file’s own, within 0.04° of Humanoit’s'
+}
+
+export {isBodyLayout, layerOf, poseNote}

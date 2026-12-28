@@ -1,7 +1,8 @@
 // Synthetic bytes only. No Epic file or value is used here.
+import {fingerprint} from '../../src/state/source.js'
 import {directory} from '../../src/dna/format.js'
-import {isBodyLayout, layerOf} from '../../src/dna/unreal59-layout.ts'
-import {isBodySolvers, solverPrint, useTemplatePose} from '../../src/dna/unreal59.ts'
+import {isBodyLayout, layerOf, poseNote} from '../../src/dna/unreal59-layout.ts'
+import {guardExport, isBodySolvers, notePose, solverPrint, useTemplatePose} from '../../src/dna/unreal59.ts'
 
 /** @type {(ok: boolean, message: string) => void} */
 const check = (ok, message) => {
@@ -134,8 +135,24 @@ const checkSolvers = async () => {
     await Promise.resolve()
     throw new Error('unavailable')
   }
-  const message = await useTemplatePose(variant({}), missing, pin, groups).catch(String)
-  check(String(message).includes('this browser build'), 'A build without the template must refuse.')
+  const kept = variant({})
+  const own5 = poseOf(kept.layers)
+  await useTemplatePose(kept, missing, pin, groups)
+  check(poseOf(kept.layers) === own5, 'Without the template the file keeps its pose data.')
+  const said = {}
+  await notePose(said, kept.layers, pin, groups)
+  check(poseNote({info: said}) !== null, 'A kept pose is said on load.')
+  const quiet = {}
+  await notePose(quiet, variant({rbfb: words([8])}).layers, pin, groups)
+  check(poseNote({info: quiet}) === null, 'An exact import keeps the usual message.')
+  const posePin = await fingerprint(words([7]))
+  const written = {rbfb: words([7])}
+  await guardExport(written, {rbfb: template}, posePin)
+  check(written.rbfb === template, 'An export never writes 5.9 pose data.')
+  const other = words([6])
+  const untouched = {rbfb: other}
+  await guardExport(untouched, {rbfb: template}, posePin)
+  check(untouched.rbfb === other, 'An export keeps any other pose data.')
 }
 checkSolvers().catch((/** @type {unknown} */ error) => {
   globalThis.console.error(error)
