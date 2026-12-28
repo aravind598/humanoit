@@ -18,6 +18,7 @@ import {settlePattern} from './nedo.js'
 import {solveDrape,packDrape} from './drape.js'
 import {createLayer,underLayer,overlapStatus} from './layers.js'
 import {checkStandalone, surfaceHold} from './surface-hold.ts'
+import {surfaceAttach} from './surface-attach.ts'
 import {garmentPreview} from './tailored.js'
 import {Vector3} from 'three'
 import {createDraft} from './draft.js'
@@ -38,6 +39,7 @@ const maxFile=32e6
 export function clothingWorkspace(ctx){
   const records=new Map()
   const surfaces = surfaceHold(ctx)
+  const attacher = surfaceAttach(ctx)
   const library=prepareLibrary(ctx)
   const lightLayers=createLayerLight()
   function shadeOutfit(preview){
@@ -169,6 +171,7 @@ export function clothingWorkspace(ctx){
     }
   }
   function clear(){
+    attacher?.cancel()
     surfaces.clear()
     library.clear()
     garmentDrag?.();garmentDrag=null
@@ -552,6 +555,7 @@ export function clothingWorkspace(ctx){
     stage.render()
   }
   function setMode(next){
+    attacher?.cancel()
     gestures?.cancel()
     mode=next
     buttons()
@@ -707,6 +711,7 @@ export function clothingWorkspace(ctx){
     if(ctx.motion.clothing&&editing()&&!item)return ctx.motion.stop()
     const visible=editing()&&!!item&&!ctx.dom.references.active
     const changed=currentId!==item?.id
+    if(changed||!visible){attacher?.cancel()}
     if(changed){
       gestures?.cancel()
       if(surfaceFamily(item)==='jewelry'&&overlay!=='none'){overlay='none';refresh()}
