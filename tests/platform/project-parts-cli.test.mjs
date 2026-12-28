@@ -359,6 +359,67 @@ try {
       })
     )
     assert.equal(await readFile(whole, 'utf8'), original)
+
+    // The apex is one indexed vertex, even though each incident edge is paired.
+    const bases = list('-35 0 0 -5 0 0 -35 30 0 5 0 0 35 0 0 5 30 0'),
+      rim = packet('base', bases, list('0 2 1 3 5 4')),
+      pinched = list('0 1 6 1 2 6 2 0 6 3 4 6 4 5 6 5 3 6'),
+      separate = list('0 1 6 1 2 6 2 0 6 3 4 7 4 5 7 5 3 7'),
+      wire = `${scratch}/vertex-link-base.garment.json`,
+      /** @type {readonly Readonly<{name: string, positions: readonly number[], indices: readonly number[], refuse: boolean, uv?: readonly number[]}>[]} */
+      alternatives = [
+        {name: 'pinched', positions: [...bases, ...list('0 10 30')], indices: pinched, refuse: true},
+        {
+          name: 'separate',
+          positions: [...bases, ...list('-1 10 30 1 10 30')],
+          indices: separate,
+          refuse: false
+        },
+        // Coincident centres are still different indexed vertices and do not imply a pinch.
+        {
+          name: 'coincident',
+          positions: [...bases, ...list('0 10 30 0 10 30')],
+          indices: separate,
+          refuse: false
+        },
+        // One neighbour is duplicated for a UV seam; its position still connects the link.
+        {
+          name: 'uv',
+          positions: [...bases, ...list('-1 10 30 1 10 30 -5 0 0')],
+          indices: separate.with(3, 8),
+          uv: list('0 0 1 0 0 1 0 0 1 0 0 1 0.5 0.5 0.5 0.5 0.25 0.25'),
+          refuse: false
+        }
+      ]
+    await writeFile(wire, rim)
+    await Promise.all(
+      alternatives.map(async ({name, positions, indices, refuse, uv}) => {
+        const part = packet('cap', positions, indices, uv),
+          input = `${scratch}/vertex-link-${name}.garment.json`,
+          output = `${scratch}/vertex-link-${name}-joined.garment.json`
+        await writeFile(input, part)
+        const result = run([wire, 'join', input, 'head', label, output])
+        if (refuse) {
+          assert.notEqual(result.status, 0, name)
+          assert.match(result.stderr, /non-manifold vertex.*cap.*6/u)
+          await assert.rejects(readFile(output), {code: 'ENOENT'})
+        } else {
+          assert.deepEqual([result.status, result.stderr], [0, ''], name)
+          assert.deepEqual(JSON.parse(result.stdout), {openEdges: 0, splitIdentity: 'unchecked'})
+          const wardrobe = reopen(JSON.parse(await readFile(output, 'utf8')))
+          assert.deepEqual(wardrobe.items[0]?.geometry, {
+            anchor: 'head',
+            version: 1,
+            parts: [
+              {region: 'base', positions: bases, indices: list('0 2 1 3 5 4')},
+              {region: 'cap', positions, indices, ...(uv === undefined ? {} : {uv})}
+            ]
+          })
+        }
+        assert.equal(await readFile(input, 'utf8'), part)
+      })
+    )
+    assert.equal(await readFile(wire, 'utf8'), rim)
   }
   // Plain, mirrored, fitted and unmapped exports in native units. The source stays unchanged.
   {
