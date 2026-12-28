@@ -4,7 +4,7 @@ import {nightLooks} from '../content/night.js'
 import {makeLook} from './atelier.js'
 import {thumbnail} from '../app/photo.js'
 import {listOutfits,removeOutfit,saveOutfit} from '../app/storage.js'
-import {changeTop,outfitName,preflightOutfit,wearOutfit} from './outfits.js'
+import {changeTop,outfitName,wearOutfit} from './outfits.js'
 
 async function remember(ctx){
   const {wardrobe,hairHistoryId,look}=ctx.s
@@ -33,9 +33,6 @@ function card(label,thumb,apply,action='Wear outfit'){
 function applyOutfit(ctx,data){
   const ui=ctx.clothing
   if(!ui.confirmReplace())return
-  if (!preflightOutfit(ctx, data)) {
-    return
-  }
   remember(ctx)
   let restoreTests,next
   ctx.edit(s=>{

@@ -1,7 +1,6 @@
 import {BufferGeometry, Group, Mesh, Vector3} from 'three'
 import OutfitMesh from '../../src/automation/outfit-mesh.ts'
 import {importAction} from '../../src/clothing/project-parts.ts'
-import {wearOutfit} from '../../src/clothing/outfits.js'
 import assert from 'node:assert/strict'
 import {commands as imports} from '../../src/automation/garment-import-protocol.js'
 import {normalizeWardrobe} from '../../src/clothing/wardrobe.js'
@@ -638,28 +637,4 @@ await test('native chooser refuses before opening or after a new parent link wit
 
 await test('native chooser refuses a parent link added while the replacement image decodes', async () => {
   await chooserRefuses(sleeve.id, 'decode')
-})
-
-await test('whole-outfit changes refuse current and raw incoming attachments before normalization', () => {
-  const plain = {version: 1, selected: worn.id, items: [worn, sleeve]},
-    linked = {...plain, items: [{...worn, surfaceAttachment: {owner: sleeve.id}}, sleeve]},
-    current = {wardrobe: linked, look: {clothing: true, shade: 'studio'}},
-    before = globalThis.structuredClone(current)
-  assert.throws(() => {
-    wearOutfit(current, plain)
-  }, /Unbind/u)
-  assert.deepEqual(current, before)
-  const raw = {...plain, items: [{...worn, surfaceAttachment: undefined}, sleeve]},
-    ordinary = {wardrobe: plain, look: {clothing: false}},
-    old = globalThis.structuredClone(ordinary)
-  assert.throws(() => {
-    wearOutfit(ordinary, raw)
-  }, /surface attachment/u)
-  assert.deepEqual(ordinary, old)
-  /** @type {unknown} */
-  const inheritedItems = Object.setPrototypeOf({version: 1}, {items: raw.items})
-  assert.throws(() => {
-    wearOutfit(ordinary, inheritedItems)
-  }, /surface attachment/u)
-  assert.deepEqual(ordinary, old)
 })

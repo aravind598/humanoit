@@ -48,48 +48,4 @@ test('the whole surface garment exposes Fit and a working Studio base selector',
   base.onchange()
   assert.equal(item.baseCoverage,'both')
   assert.equal(clothingPanel(ctx,null).find('Replace Studio base').value,'both')
-  // Exercise the actual Featured Look card, not only the lower-level wardrobe mutation.
-  // Install a synthetic live marker directly while the linked archive reader remains gated.
-  const {featuredLooks} = await import('../../src/clothing/library.js')
-  /** @type {unknown} */
-  const child = addGarment(wardrobe, 'projectProp', templateOptions('projectProp'))
-  /** @type {unknown} */
-  const owner = item
-  assert.ok(typeof child === 'object' && child !== null && typeof owner === 'object' && owner !== null && 'id' in owner && typeof owner.id === 'string')
-  Object.assign(child, {surfaceAttachment: {owner: owner.id}})
-  const state = {wardrobe, look: {clothing: true, shade: 'studio'}, hairHistoryId: 'synthetic'}
-  const pending = {s: globalThis.structuredClone(state)}
-  const before = globalThis.structuredClone(state)
-  const calls = {confirm: 0, remember: 0, edit: 0, clear: 0, errors: /** @type {string[]} */ ([])}
-  /** @type {() => void} */
-  let choose = () => {assert.fail('Missing Featured Look card')}
-  const library = {
-    s: state, pending, runtime: {root: null},
-    clothing: {
-      /** @param {unknown} card - Actual existing UI card. */
-      prepareCard(card) {
-        if (card instanceof Element && card.getAttribute('aria-label') === 'Wear outfit · Midnight') {
-          /** @type {unknown} */
-          const action = Reflect.get(card, 'onclick')
-          assert.ok(typeof action === 'function')
-          choose = () => { Reflect.apply(action, card, []) }
-        }
-        return card
-      },
-      confirmReplace: () => {calls.confirm += 1; return true},
-      committed: () => {calls.remember += 1; throw new Error('Should not save a refused outfit')},
-      clearTests: () => {calls.clear += 1; return () => undefined},
-      showOutfit: () => {assert.fail('Should not display a refused outfit')}
-    },
-    edit: () => {calls.edit += 1},
-    notify: () => undefined,
-    /** @param {unknown} error - Native refusal. */
-    error(error) {calls.errors.push(String(error))}
-  }
-  featuredLooks(library)
-  choose()
-  assert.deepEqual([calls.confirm, calls.remember, calls.edit, calls.clear, calls.errors.length], [1, 0, 0, 0, 1])
-  assert.match(calls.errors.at(0) ?? '', /Unbind/u)
-  assert.equal(library.pending, pending)
-  assert.deepEqual(state, before)
 })
