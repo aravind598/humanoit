@@ -50,6 +50,10 @@ import {type Areas, skinAreas} from './skin-areas.ts'
 
 // Lips are glossier. Their slit faces the lamps unshadowed and would sparkle.
 const lipRoughness = 0.46
+// How far up a surface must face to lose its highlight. The lamps behind cast no shadow, so they light
+// these edges through the head: the slit between the lips, and the lower lid's margin as a pale line.
+const slitFacing = {from: 0.55, to: 0.85}
+const marginFacing = {from: 0.2, to: 0.6}
 // How much of the skin's own colour the baked lid line is lifted to, per channel.
 const lidFloor = {r: 0.34, g: 0.27, b: 0.25}
 // Light through the ears: colour passed, bend towards the normal and strength. Dark skin passes less.
@@ -178,7 +182,7 @@ function dressAreas(material: unknown, {weights, tone, lips}: Areas): void {
   if (!(material instanceof SkinMaterial) || weights.length === 0) {
     return
   }
-  const area = attribute<'vec3'>('portraitArea', 'vec3')
+  const area = attribute<'vec4'>('portraitArea', 'vec4')
   const base = materialColor.rgb
   // A weight of nothing leaves its term as the plain skin has it.
   const floor = vec3(tone.r * lidFloor.r, tone.g * lidFloor.g, tone.b * lidFloor.b)
@@ -188,16 +192,21 @@ function dressAreas(material: unknown, {weights, tone, lips}: Areas): void {
     .mul(vec3(through.r, through.g, through.b))
     .mul(area.z)
     .mul(passed)
+  const facingUp = ({from, to}: Readonly<{from: number; to: number}>): Scalar =>
+    smoothstep(from, to, normalWorldGeometry.y)
+  let shine: Scalar = materialRoughness
+  let matte: Scalar = facingUp(marginFacing).mul(area.w)
   if (lips) {
     // The border is where the map's colour has gone most of the way from skin towards lip.
     const tint = float(lips.skin)
       .sub(base.g.div(max(base.r, 0.001)))
       .div(lips.skin - lips.lip)
     const mask = smoothstep(0.32, 0.6, tint.clamp()).mul(area.x)
-    const slit = smoothstep(0.55, 0.85, normalWorldGeometry.y).mul(area.x)
-    material.roughnessNode = mix(mix(materialRoughness, float(lipRoughness), mask), float(1), slit)
-    material.specularIntensityNode = float(1).sub(slit)
+    shine = mix(materialRoughness, float(lipRoughness), mask)
+    matte = max(matte, facingUp(slitFacing).mul(area.x))
   }
+  material.roughnessNode = mix(shine, float(1), matte)
+  material.specularIntensityNode = float(1).sub(matte)
 }
 
 function skinMaterial(source: unknown, areas: Areas): SkinMaterial {
@@ -226,7 +235,7 @@ function mark(meshes: readonly unknown[], weights: Areas['weights']): () => void
   for (const [slot, node] of meshes.entries()) {
     const weight = weights.at(slot)
     if (isMesh(node) && weight !== undefined) {
-      node.geometry.setAttribute('portraitArea', new BufferAttribute(Float32Array.from(weight), 3))
+      node.geometry.setAttribute('portraitArea', new BufferAttribute(Float32Array.from(weight), 4))
       marked.push(node.geometry)
     }
   }

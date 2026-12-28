@@ -1,6 +1,6 @@
-// Finds the lips, upper lid lines and ears of an exported face from its meshes and colour map.
+// Finds the lips, lid lines and ears of an exported face from its meshes and colour map.
 // Lengths are metres or, scaled to the face, gaps between the eye centres. Unsure means no weight.
-import {Color, MeshStandardMaterial, SkinnedMesh, Vector3} from 'three/webgpu'
+import {Color, MeshStandardMaterial, SkinnedMesh, Vector2, Vector3} from 'three/webgpu'
 import {asMesh, eyeFrame, type Frame, lidMargins, type Lids} from './eye-lids.ts'
 
 // Distances between eye centres a face can plausibly have.
@@ -15,6 +15,11 @@ const offCentre = 0.12
 const ear = {inner: 0.85, outer: 2, low: -0.9, high: 0.55, near: -0.4, far: -2.2}
 // Metres through: searched, fully thin and not thin at all. Thin points an ear must have.
 const flap = {searched: 0.012, thin: 0.003, thick: 0.009, points: 30}
+// Across the lower lid's margin in mm: fully marked, gone, how far past the corners and in front of
+// the globe's centre.
+const under = {full: 0.8, gone: 2, past: 3, front: 2}
+// Lip window, upper lid line, thinness and lower lid margin.
+const channels = 4
 // Lid openings in mm that look like an open eye.
 const opening = {short: 18, long: 36, shut: 3, wide: 18}
 
@@ -30,7 +35,8 @@ interface Point {
 type Face = Pick<Frame, 'x' | 'y' | 'z'> & {readonly gap: number; readonly middle: Frame['centre']}
 
 interface Areas {
-  // Per skin mesh, three per vertex: lip window, lid line and thinness. Empty when none is found.
+  // Per skin mesh, four per vertex: lip window, upper lid line, thinness and lower lid margin. Empty
+  // when none is found.
   readonly weights: readonly ArrayLike<number>[]
   // Linear colour of the skin around the mouth, or the material's own without a readable map.
   readonly tone: Readonly<Color>
@@ -157,17 +163,31 @@ function openEye({from, to, margins}: Lids): boolean {
   )
 }
 
-// A band along the upper lid's margin: 1 on the edge, gone about 3 mm above it.
-function lidWeight({world}: Point, {centre, x, y, z}: Frame, {from, to, margins}: Lids): number {
+// The lid margins at one place along the opening, as (top, bottom) in mm. Past the ends it holds.
+function marginAt({from, to, margins}: Lids, across: number): Vector2 {
+  const slot = Math.min(1, Math.max(0, (across - from) / (to - from))) * (margins.length - 1)
+  const low = margins[Math.floor(slot)] ?? new Vector2()
+  return new Vector2().lerpVectors(low, margins[Math.ceil(slot)] ?? low, slot % 1)
+}
+
+// A band about 2 mm to each side of the lower lid's margin, a little past the corners.
+function underWeight({world}: Point, {centre, x, y, z}: Frame, lids: Lids): number {
   const offset = world.clone().sub(centre).multiplyScalar(1000)
   const across = offset.dot(x)
-  if (across < from || across > to || offset.dot(z) < 4) {
+  if (across < lids.from - under.past || across > lids.to + under.past || offset.dot(z) < under.front) {
     return 0
   }
-  const slot = ((across - from) / (to - from)) * (margins.length - 1)
-  const low = margins[Math.floor(slot)]?.x ?? 0
-  const top = low + ((margins[Math.ceil(slot)]?.x ?? low) - low) * (slot % 1)
-  const above = offset.dot(y) - top
+  return 1 - smooth(under.full, under.gone, Math.abs(offset.dot(y) - marginAt(lids, across).y))
+}
+
+// A band along the upper lid's margin: 1 on the edge, gone about 3 mm above it.
+function lidWeight({world}: Point, {centre, x, y, z}: Frame, lids: Lids): number {
+  const offset = world.clone().sub(centre).multiplyScalar(1000)
+  const across = offset.dot(x)
+  if (across < lids.from || across > lids.to || offset.dot(z) < 4) {
+    return 0
+  }
+  const above = offset.dot(y) - marginAt(lids, across).x
   return smooth(-1.5, -0.3, above) * (1 - smooth(1, 3, above))
 }
 
@@ -249,16 +269,20 @@ function skinAreas(skin: readonly unknown[], eyes: readonly unknown[]): Areas {
     }
   }
   const thin = earsOf(points, skin)
-  const weights = skin.map(mesh => new Float32Array(asMesh(mesh).geometry.getAttribute('position').count * 3))
+  const weights = skin.map(
+    mesh => new Float32Array(asMesh(mesh).geometry.getAttribute('position').count * channels)
+  )
   for (const point of points) {
     let lid = 0
+    let lower = 0
     for (const {frame, lids} of margins) {
       lid = Math.max(lid, lidWeight(point, frame, lids))
+      lower = Math.max(lower, underWeight(point, frame, lids))
     }
-    weights[point.slot]?.set([lips ? lipWeight(point) : 0, lid], point.index * 3)
+    weights[point.slot]?.set([lips ? lipWeight(point) : 0, lid, 0, lower], point.index * channels)
   }
   for (const [{slot, index}, weight] of thin) {
-    weights[slot]?.set([weight], index * 3 + 2)
+    weights[slot]?.set([weight], index * channels + 2)
   }
   const found = lips !== undefined || margins.length + thin.length > 0
   return found ? {weights, tone, lips} : {...none, tone}
