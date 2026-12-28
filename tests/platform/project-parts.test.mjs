@@ -21,6 +21,7 @@ import {checkWardrobeSize} from '../../src/clothing/wardrobe-size.js'
 import OutfitMesh from '../../src/automation/outfit-mesh.ts'
 import assert from 'node:assert/strict'
 import {apparelBindings} from '../../src/wizard/apparel-binding.js'
+import {isKnownRefusal} from '../../src/automation/garment-refusal.ts'
 import {linearPng} from '../../src/platform/linear-png.js'
 import {commands} from '../../src/automation/outfit-protocol.js'
 import {permission} from '../../src/automation/protocol.js'
@@ -1046,7 +1047,7 @@ await test('a link cannot be broken by a fit edit, a reset or a mesh replacement
   assert.equal(await attachmentSource(live.child), record.source.child)
   const worn = normalizeWardrobe(packWardrobe(live.wardrobe))
   assert.ok(worn)
-  await assert.rejects(startReplacement(worn)(packet([attachmentChild])), /Unbind/u)
+  assert.throws(() => startReplacement(worn), /Unbind/u)
 })
 
 await test('New Human fingerprints a linked decoration one layer at a time', async () => {
@@ -1066,4 +1067,13 @@ await test('New Human fingerprints a linked decoration one layer at a time', asy
   Reflect.deleteProperty(child, 'surfaceAttachment')
   assert.notEqual(await stamp(), linked)
   assert.equal(items.length, others.length + 2)
+})
+
+await test('an import that trips the link check tells the user to unbind', async () => {
+  const {wardrobe, items, record} = await linkedFixture()
+  Reflect.set(items[1] ?? {}, 'surfaceAttachment', {...record, triangle: 1})
+  assert.throws(
+    () => packWardrobe(wardrobe),
+    error => isKnownRefusal(error) && /Unbind/u.test(error.message)
+  )
 })
