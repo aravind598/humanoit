@@ -2,6 +2,7 @@ import regionBindingProblem from './region-binding.ts'
 import {checkWardrobeSize, wardrobeBudget} from './wardrobe-size.js'
 import {meshComparison, sameComparison} from './mesh-snapshot.js'
 import {normalizeWardrobe, packWardrobe, selectedGarment, setBaseCoverage} from './wardrobe.js'
+import {hasSurfaceAttachment} from './surface-attachment.ts'
 import {decodeGarmentImage, mapHeaderProblem, mapSizeProblem} from './garment-image.ts'
 import {checkRigidObject} from './project-geometry.js'
 
@@ -149,6 +150,10 @@ const rigidChecked = <Item extends View<ProjectMesh>>(item: Item): Item => {
 const replacementLayer = (target: unknown, incoming: unknown): Layer => {
   if (!isMesh(target) || !isMesh(incoming)) {
     throw new PartReplacementError('Choose a worn project mesh and one saved project mesh.')
+  }
+  // The incoming file cannot carry the link, so a swap would silently drop it.
+  if (hasSurfaceAttachment(target)) {
+    throw new PartReplacementError('Unbind the surface attachment before editing this layer.')
   }
   rigidChecked(incoming)
   if (incoming.type !== target.type || incoming.geometry.anchor !== target.geometry.anchor) {

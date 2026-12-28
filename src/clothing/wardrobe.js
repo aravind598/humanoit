@@ -3,7 +3,7 @@
 import {nightDesigns} from './night.js'
 import {checkRigidObject,meshRegions,readProjectGeometry} from './project-geometry.js'
 import {projectObjectFit} from './project-object-fit.ts'
-import {hasSurfaceAttachment,requireUnlinked,wardrobeHasSurfaceAttachment} from './surface-attachment.ts'
+import {hasSurfaceAttachment,isWardrobeEnvelope,requireUnbound,requireUnlinked,restoreSurfaceLinks} from './surface-attachment.ts'
 import {normalizeDrape} from './drape.js'
 import {createPattern,normalizePattern,validateGathers} from './pattern.js'
 import {isTextile,materialFields,normalizeMaterial,shaderDefaults} from './shader-settings.js'
@@ -254,9 +254,6 @@ export function setBaseCoverage(item,value){
   else item.baseCoverage=value
 }
 function buildGarment(type,options,maps){
-  if(hasSurfaceAttachment(options)){
-    throw new Error('Surface attachment imports are not available yet.')
-  }
   if(!read(templates,type))throw Error('Unknown garment type.')
   const template=templates[type]
   let accessory
@@ -392,6 +389,7 @@ export function defaultRegion(item,key=item.region){
 }
 export function resetRegion(item,key=item.region,defaults){
   if(key==='whole'){
+    requireUnbound(item)
     delete item.baseCoverage
     item.regions=defaults??defaultRegions(item)
     syncRegions(item)
@@ -431,6 +429,7 @@ export function editRegion(item,key,group,property,value){
   // Whole-garment surface edits change the requested property, preserving
   // local overrides on other fields and the elastic settings on each edge.
   if(group!=='material'&&!Object.hasOwn(ranges,group))throw Error('Unknown garment setting.')
+  requireUnbound(item,group)
   let targets=affected(item,key,group==='material'||group==='physical')
   if(group==='damage'){
     const keys=damageRegions(item)
@@ -467,10 +466,6 @@ function textureTable(){
 }
 export function packWardrobe(wardrobe){
   if(wardrobe==null)return undefined
-  // Until the bound archive version and runtime guards are ready, never emit a link in v1/v2.
-  if(wardrobeHasSurfaceAttachment(wardrobe)){
-    throw new Error('Surface attachment packing is not available yet.')
-  }
   const {maps,intern}=textureTable()
   const items=wardrobe.items.map(item=>{
     // Check gather density on hidden layers too, without rebuilding a mesh.
@@ -492,7 +487,7 @@ export function packWardrobe(wardrobe){
 }
 export function normalizeWardrobe(input){
   if(input==null)return undefined
-  if(!isRecord(input)||![1,2].includes(input.version)||!Array.isArray(input.items)||input.items.length>maxItems)throw Error('Invalid wardrobe or unsupported wardrobe version.')
+  if(!isWardrobeEnvelope(input,maxItems)){throw new Error('Invalid wardrobe or unsupported wardrobe version.')}
   const {intern}=textureTable()
   if(input.maps!==undefined){
     if(!Array.isArray(input.maps))throw Error('Invalid garment texture table.')
@@ -519,6 +514,7 @@ export function normalizeWardrobe(input){
     }
     result.items.push(garment)
   }
+  restoreSurfaceLinks(input,result.items)
   result.selected=ids.has(input.selected)?input.selected:result.items[0]?.id??null
   return result
 }
