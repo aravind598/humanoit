@@ -3,6 +3,7 @@ import {addGarment,createWardrobe,normalizeWardrobe,packWardrobe} from '../cloth
 import {checkWardrobeSize} from '../clothing/wardrobe-size.js'
 import {garmentSlot} from '../clothing/definitions.js'
 import {materialFields} from '../clothing/shader-settings.js'
+import regionBindingProblem from '../clothing/region-binding.ts'
 import {readZmod} from '../clothing/wardrobe-zmod.js'
 import {applyZfab} from '../clothing/wardrobe-zfab.js'
 import {CommandError} from './errors.js'
@@ -191,18 +192,44 @@ export async function decodeMap(raw,header){
   return {width,height,mime}
 }
 
-async function readGarment(bytes,signal){
+/**
+ * @typedef {Readonly<{
+ *   type: string,
+ *   regions: Readonly<Record<string, Readonly<{material: Readonly<Record<string, unknown>>}>>>
+ * }>} ImportedGarment
+ */
+
+/**
+ * @param {unknown} bytes - One saved packet, before wardrobe normalization.
+ * @param {unknown} signal - Upload lifetime.
+ * @param {boolean} replacement - Check the mesh and its supplied finishes before replacing a worn layer.
+ * @returns {Promise<ImportedGarment>} Detached native garment.
+ */
+async function readGarment(bytes, signal, replacement) {
+  if (!(bytes instanceof globalThis.Uint8Array) || !(signal instanceof globalThis.AbortSignal)) {
+    throw new CommandError('Restart the garment upload from offset 0.')
+  }
   const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))
   if(!Array.isArray(data?.items)||data.items.length!==1)
     throw new CommandError('Upload one saved .garment.json with exactly one item.')
   if(data.maps?.length>64)throw new CommandError('Use up to 64 distinct garment maps.')
-  const wardrobe=normalizeWardrobe(data)
-  const item=wardrobe.items[0]
+  /** @type {Readonly<{items: readonly ImportedGarment[]}> | undefined} */
+  const wardrobe = normalizeWardrobe(data)
+  const item = wardrobe?.items.at(0)
+  if (!item) {
+    throw new CommandError('Upload one saved .garment.json with exactly one item.')
+  }
   for(const [region,{material}] of Object.entries(item.regions)){
     const original=data.items[0].regions?.[region]?.material
     for(const {type,key} of materialFields(material.shader,material.knitVersion)){
       if(type==='texture'&&original?.[key]&&!material[key])
         throw new CommandError('Use embedded PNG, JPEG or WebP garment maps. Paths and external images cannot be imported.')
+    }
+  }
+  if (replacement) {
+    const problem = regionBindingProblem(data, item.regions)
+    if (problem !== undefined) {
+      throw new CommandError(problem)
     }
   }
   // The native importer resolves map references and filters material fields.
@@ -248,7 +275,7 @@ async function prepare(s,bytes,{format,id,region='whole'},signal){
   const receipt={}
   const item=format==='zmod'?readZmod(bytes,({omittedJoins,skippedParts})=>{
     Object.assign(receipt,{omittedJoins,skippedParts})
-  }):await readGarment(bytes,signal)
+  }):await readGarment(bytes, signal, typeof id === 'string')
   checkPattern(item)
   // addGarment can hide previous footwear. Detach those layer headers
   // first so a rejected import cannot change their visibility.
