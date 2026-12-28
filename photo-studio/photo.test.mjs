@@ -5,6 +5,8 @@ import {once} from 'node:events'
 import {
   BoxGeometry,
   BufferGeometry,
+  Color,
+  DirectionalLight,
   Group,
   Mesh,
   MeshBasicMaterial,
@@ -20,6 +22,8 @@ import {
   Vector3,
   WebGPURenderer
 } from 'three/webgpu'
+import {context} from 'three/tsl'
+import GTAONode from 'three/addons/tsl/display/GTAONode.js'
 import {bindControls, bindLive} from './controls.ts'
 import {framing} from './framing.js'
 import {addClassicLamps} from './lighting.ts'
@@ -738,6 +742,8 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
     sizes.push(side)
   })
   const freed = t.mock.method(PassNode.prototype, 'dispose')
+  // The occlusion also holds GPU memory.
+  const occlusion = t.mock.method(GTAONode.prototype, 'dispose')
   let drawn = 0
   t.mock.method(RenderPipeline.prototype, 'render', () => {
     drawn += 1
@@ -749,14 +755,19 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
     camera = new PerspectiveCamera(31),
     target = new Vector3(0, 1, 0)
   addClassicLamps(scene)
+  scene.background = new Color(0)
   const classic = [...scene.children]
   const studio = {present: record('present'), renderSample: record('sample'), resize: record('resize')}
   const look = new PortraitLook(renderer, scene, camera, studio)
   const tracer = look.tracer(() => 512)
   const strands = new MeshPhysicalMaterial({anisotropy: 1}),
     hair = new Mesh(new BoxGeometry(), strands)
-  scene.add(hair)
-  classic.push(hair)
+  const lashes = new Mesh(new BoxGeometry(), new MeshStandardMaterial({transparent: true}))
+  scene.add(hair, lashes)
+  classic.push(hair, lashes)
+  const flags = () => [renderer.shadowMap.enabled, hair.castShadow, hair.receiveShadow, lashes.castShadow]
+  const untouched = flags()
+  const rebuilt = t.mock.method(lashes.material, 'dispose')
   const stand = () => {
     camera.position.set(0, 1, 2)
     look.lens(target)
@@ -769,29 +780,64 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   assert.deepEqual(calls.splice(0), ['present', 'sample', 'resize'])
   look.on()
   look.on()
-  assert.equal(scene.children.length, 6)
+  assert.equal(scene.children.length, 7)
+  assert.deepEqual(flags(), [true, true, true, false])
+  const lamp = scene.children.find(
+    (/** @type {Readonly<{castShadow: boolean, type: string}>} */ child) =>
+      child.castShadow && child.type === 'DirectionalLight'
+  )
+  assert.ok(lamp instanceof DirectionalLight)
+  const dropped = t.mock.method(lamp.shadow, 'dispose')
   const calm = hair.material
   assert.ok(calm !== strands && calm.anisotropy === 0 && calm.specularIntensity === 0)
-  assert.equal(new Set([...classic, ...scene.children]).size, 9)
+  assert.equal(new Set([...classic, ...scene.children]).size, 10)
   const back = stand()
   assert.ok(camera.fov === 20 && back > 3.1 && back < 3.2)
+  // The key keeps its direction from the lit target, and its shadow map covers what is framed.
+  assert.deepEqual(lamp.target.position.toArray(), target.toArray())
+  assert.ok(Math.abs(lamp.position.distanceTo(target) - Math.hypot(2.45, 3.2, 3.25)) < 1e-9)
+  const reach = lamp.shadow.camera.right
+  assert.ok(reach > 0.6 && reach < 0.7)
   look.present(false, record('move'))
   look.draw(1024)
   assert.deepEqual([calls, sizes, drawn], [[], [1024], 1])
   look.off()
   look.off()
   assert.ok(hair.material === strands && strands.anisotropy === 1)
-  assert.equal(freed.mock.callCount(), 1)
-  // A draw that throws part way must not leave the renderer set up for the look's pass.
+  assert.deepEqual(flags(), untouched)
+  const counts = [freed, occlusion, dropped, rebuilt].map(
+    (/** @type {Readonly<{mock: Readonly<{callCount: () => number}>}>} */ spy) => spy.mock.callCount()
+  )
+  assert.deepEqual(counts, [2, 1, 1, 1])
+  // A draw that throws inside a shadow or occlusion pass must not leave Three's pass state behind.
+  const drawState = () => [
+    scene.background,
+    scene.backgroundNode,
+    scene.overrideMaterial,
+    scene.matrixWorldAutoUpdate,
+    renderer.getRenderObjectFunction(),
+    renderer.getClearColor(new Color()).getHex(),
+    renderer.getClearAlpha(),
+    renderer.contextNode,
+    renderer.outputColorSpace
+  ]
+  const clean = drawState()
   t.mock.method(RenderPipeline.prototype, 'render', () => {
     renderer.outputColorSpace = 'srgb-linear'
+    scene.background = null
+    scene.backgroundNode = null
+    scene.overrideMaterial = new MeshBasicMaterial()
+    scene.matrixWorldAutoUpdate = false
+    renderer.setRenderObjectFunction(record('shadow'))
+    renderer.setClearColor(0xffffff, 0.5)
+    renderer.contextNode = context()
     throw new Error('No shader')
   })
   look.on()
   assert.throws(() => {
     look.draw(512)
   })
-  assert.equal(renderer.outputColorSpace, 'srgb')
+  assert.deepEqual(drawState(), clean)
   look.off()
   assert.deepEqual(new Set(scene.children), new Set(classic))
   assert.deepEqual([stand(), camera.fov, look.active], [2, 31, false])

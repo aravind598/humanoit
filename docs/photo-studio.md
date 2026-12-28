@@ -19,7 +19,7 @@ Start with `node photo-studio/start.mjs`. Open http://127.0.0.1:5952/editor in a
 
 ## Portrait look
 
-Tick **Portrait look** in the normal view for a real-time studio portrait. It is unticked each time the viewer opens. It lights the pose with the editor's Portrait study lamps (key, fill, edge, back and sky/ground ambient, half a stop darker), uses a 20 degree lens from further back for the same framing, and smooths edges with 4x sampling. There are no cast shadows, and materials are unchanged. The picture is drawn once per change at screen density, between the chosen size and 1536 px. **Save preview** writes a PNG at the chosen size.
+Tick **Portrait look** in the normal view for a real-time studio portrait. It is unticked each time the viewer opens. It lights the pose with the editor's Portrait study lamps (key, fill, edge, back and sky/ground ambient, half a stop darker), uses a 20 degree lens from further back for the same framing, and smooths edges with 4x sampling. The key casts a soft shadow from every opaque surface, with a 1024 texel map fitted to what is framed; blended cards such as lashes receive shadows but cast none. Ambient occlusion darkens only the sky/ground light, around nostrils, lips, eyelids and contacts. Materials are unchanged. The picture is drawn once per change at screen density, between the chosen size and 1536 px. **Save preview** writes a PNG at the chosen size.
 
 Fitted hair with an anisotropic highlight is drawn without that highlight, which these lamps would turn into white and grey patches. Turning on **Advanced RT** or live reflections unticks the box first, and the OptiX still is disabled while it is ticked. Untick to get the classic lamps, 31 degree camera, output size and progressive still back.
 
