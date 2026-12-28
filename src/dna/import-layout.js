@@ -154,7 +154,6 @@ function bodySpans(mesh,count,uv,topology){
 // the texture converter after checking both the UVs and the polygon layout.
 export async function projectPaintLayout(bytes){
   const {layers}=directory(await fileBytes(bytes))
-  if(await isFace(layers)){return false}
   const r=new Reader(layers.get('geom').payload)
   r.expect(4,'body mesh')
   const mesh=new Reader(r.take(r.u32())),count=54412
@@ -206,6 +205,7 @@ async function standardRotation(definition){
 }
 export async function needsFaceRecord(bytes){
   const {layers}=directory(await fileBytes(bytes))
+  if(await isFace(layers)){return false}
   return !await standardRotation(layers.get('defn').payload)
 }
 export async function faceImportLayout(layers){

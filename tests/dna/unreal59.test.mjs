@@ -5,6 +5,7 @@ import {calculate, project} from '../../src/app/models.js'
 import {assembly} from '../../src/dna/archive.js'
 import {exportFaceDNA, importFaceDNA, readArchive} from '../../src/dna/face.js'
 import {directory, equalBytes} from '../../src/dna/format.js'
+import {needsFaceRecord} from '../../src/dna/import-layout.js'
 import {exportBodyDNA, importBodyDNA} from '../../src/dna/index.js'
 import {layerOf} from '../../src/dna/unreal59-layout.ts'
 import {guardExport} from '../../src/dna/unreal59.ts'
@@ -67,6 +68,8 @@ const runHead = async () => {
   const body = await rig()
   const options = {headOptions: {bytes: await readFile(resolveAsset('public/head/model-v1.bin'))}}
   const source = new Uint8Array(await readFile(unrealHead))
+  // Saving a project must not ask for the old face rotation record.
+  check(!(await needsFaceRecord(source)), 'A 5.9 head needs no rotation record.')
   /** @type {unknown} */
   const doc = await Reflect.apply(importFaceDNA, null, [body, source, options])
   if (typeof doc !== 'object' || doc === null || !('head' in doc)) {
