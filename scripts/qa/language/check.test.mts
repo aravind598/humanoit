@@ -167,6 +167,11 @@ await test('CLI requires a clean independent base and checks staged paths with s
     // The directive starts on the second line of its comment.
     const spread = ['/*\n eslint', 'disable no-debugger\n */\ndebugger\n'].join('-')
     assert.match(stage('spread.js', spread).stderr, /^spread\.js:2 lint-suppression /mu)
+    for (const tool of ['prettier', 'oxfmt']) {
+      const directive = [`// ${tool}`, 'ignore\nexport const zed  = 1\n'].join('-')
+      const skipped = stage(`${tool}.js`, directive)
+      assert.match(skipped.stderr, new RegExp(`^${tool}\\.js:1 lint-suppression `, 'mu'))
+    }
   })
   await context.test('ignored copies cannot hide staged errors', () => {
     mkdirSync(path.join(candidate, 'src', 'output'), {recursive: true})

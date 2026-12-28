@@ -10,6 +10,9 @@ import style from './style.json' with {type: 'json'}
 import ts from 'typescript'
 import tseslint from 'typescript-eslint'
 
+// Comments that would hide a lint or formatting finding.
+const suppression = /(?:\/\/|\/\*)\s*(?:(?:es|ox)lint-disable|(?:prettier|oxfmt)-ignore)/gu
+
 /** A diagnostic on a one-based line in a repository-relative file. */
 interface Finding {
   readonly file: string
@@ -165,7 +168,7 @@ async function inspect(root: string, files: readonly string[]): Promise<Finding[
     }
     // Oxlint honours inline directives, so a new one would otherwise hide its finding.
     // The whole text is searched because a directive can start on a later line of its comment.
-    for (const match of source.text.matchAll(/(?:\/\/|\/\*)\s*(?:es|ox)lint-disable/gu)) {
+    for (const match of source.text.matchAll(suppression)) {
       const {line} = source.getLineAndCharacterOfPosition(match.index + match[0].length)
       report(line + 1, 'lint-suppression', 'Remove the lint suppression comment')
     }
