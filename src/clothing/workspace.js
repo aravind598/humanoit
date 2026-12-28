@@ -334,7 +334,7 @@ export function clothingWorkspace(ctx){
       let r=records.get(item.id)
       // Only a tested layer replaces its cached draw. Leave every other
       // garment on the exact motion bake, including its original drape.
-      if(animated&&!animatedMeshes.has(item.id)&&surfaceFamily(item)!=='jewelry'){
+      if (animated && attachments.skipLive(item, animatedMeshes)) {
         if(r)r.instance.group.visible=false
         continue
       }
@@ -419,7 +419,6 @@ export function clothingWorkspace(ctx){
   }
   function detachPreview(){
     attachments.clear()
-    for(const mesh of animatedMeshes.values())mesh.visible=true
     animatedMeshes.clear()
     gripTime=0
     previewGroup?.removeFromParent();previewGroup=null
@@ -457,7 +456,7 @@ export function clothingWorkspace(ctx){
           const id=mesh.userData.previewGarmentId
           if(!damageRegions(preview.items.find(i=>i.id===id)).length)continue
           animatedMeshes.set(id,mesh)
-          mesh.visible=false
+          attachments.hideForTest(mesh)
         }
         stage.figure.group.add(previewGroup)
       }

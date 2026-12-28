@@ -1,5 +1,6 @@
-import {Group} from 'three'
+import {Group, Object3D} from 'three'
 import {isFields} from './rigid-seat.ts'
+import {surfaceFamily} from './definitions.js'
 
 const linked = (item: unknown): boolean => isFields(item) && Object.hasOwn(item, 'surfaceAttachment')
 
@@ -19,8 +20,37 @@ const cacheableLayers = (items: unknown): readonly unknown[] => {
   return prepared
 }
 
+interface TestIds {
+  readonly has: (id: string) => boolean
+}
+
+interface Visibility {
+  readonly hide: (mesh: unknown) => void
+  readonly restore: () => void
+}
+
+// Test meshes stay hidden for the lifetime of the preview. Blocked copies are rechecked every frame.
+const visibility = (): Visibility => {
+  const hidden = new Set<{visible: boolean}>(),
+    hide = (mesh: unknown): void => {
+      if (mesh instanceof Object3D && mesh.visible) {
+        hidden.add(mesh)
+        mesh.visible = false
+      }
+    },
+    restore = (): void => {
+      for (const mesh of hidden) {
+        mesh.visible = true
+      }
+      hidden.clear()
+    }
+  return {hide, restore}
+}
+
 interface PreviewGuard {
   readonly update: (editor: unknown, preview: unknown) => void
+  readonly skipLive: (item: unknown, tests: TestIds) => boolean
+  readonly hideForTest: (mesh: unknown) => void
   readonly clear: () => void
   readonly unavailable: (id: unknown) => boolean
 }
@@ -32,7 +62,8 @@ interface PreviewGuard {
  */
 const surfacePreview = (): PreviewGuard => {
   const blocked = new Set<string>(),
-    hidden = new Set<{visible: boolean}>(),
+    cached = visibility(),
+    tested = visibility(),
     inspect = (outfit: unknown): void => {
       if (isFields(outfit) && Array.isArray(outfit.items)) {
         const items: readonly unknown[] = outfit.items
@@ -44,29 +75,32 @@ const surfacePreview = (): PreviewGuard => {
       }
     },
     clear = (): void => {
-      for (const mesh of hidden) {
-        mesh.visible = true
-      }
-      hidden.clear()
+      cached.restore()
+      tested.restore()
       blocked.clear()
     },
     unavailable = (id: unknown): boolean => typeof id === 'string' && blocked.has(id),
+    // A stale damage-test header may share an ID with a newly attached rigid prop.
+    skipLive = (item: unknown, tests: TestIds): boolean =>
+      !isFields(item) ||
+      unavailable(item.id) ||
+      (surfaceFamily(item) !== 'jewelry' && (typeof item.id !== 'string' || !tests.has(item.id))),
     update = (editor: unknown, preview: unknown): void => {
-      clear()
+      cached.restore()
+      blocked.clear()
       if (isFields(editor) && isFields(editor.s)) {
         inspect(editor.s.wardrobe)
       }
       inspect(preview)
       if (blocked.size > 0 && isFields(preview) && preview.group instanceof Group) {
         for (const mesh of preview.group.children) {
-          if (mesh.visible && unavailable(mesh.userData.previewGarmentId)) {
-            mesh.visible = false
-            hidden.add(mesh)
+          if (unavailable(mesh.userData.previewGarmentId)) {
+            cached.hide(mesh)
           }
         }
       }
     }
-  return {clear, unavailable, update}
+  return {clear, hideForTest: tested.hide, skipLive, unavailable, update}
 }
 
 export {cacheableLayers, surfacePreview}

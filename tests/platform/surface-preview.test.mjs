@@ -89,6 +89,33 @@ const swappedGroup = () => {
   verify('next unbound preview releases status', !guard.unavailable(prop.id))
 }
 
+// A previous damage test can have the same ID as the new prop even if its header changes mid-loop.
+const staleTest = () => {
+  for (const initiallyVisible of [true, false]) {
+    const guard = surfacePreview(),
+      mesh = meshFor(prop.id),
+      group = new Group(),
+      tests = new Map([[prop.id, mesh]]),
+      stocking = {...prop, type: 'stocking'},
+      previous = {s: {wardrobe: {items: [stocking]}}}
+    group.add(mesh)
+    mesh.visible = initiallyVisible
+    guard.hideForTest(mesh)
+    guard.update(previous, {group, items: [stocking]})
+    verify('existing damage test remains live', !guard.skipLive(stocking, tests))
+    verify('an ordinary layer uses its cache', guard.skipLive(neighbor, tests))
+    verify('jewelry still follows its joint', !guard.skipLive({type: 'silverRing'}, tests))
+    for (const items of [[stocking], []]) {
+      guard.update({s: {wardrobe: linked}}, {group, items})
+      verify('no stale test can show a linked joint copy', guard.skipLive(bound, tests))
+      verify('stale cache remains hidden', !mesh.visible)
+    }
+    guard.clear()
+    verify('test mesh visibility restored exactly', mesh.visible === initiallyVisible)
+  }
+}
+
 workerInput()
 reusedGroup()
 swappedGroup()
+staleTest()
