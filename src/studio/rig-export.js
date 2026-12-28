@@ -1,5 +1,5 @@
 import {globalScale} from '../character/global-scale.js'
-import {bindRigidExport} from '../clothing/rigid-export.ts'
+import {bindRigidExport, checkSurfaceExport} from '../clothing/rigid-export.ts'
 import {isFields} from '../clothing/rigid-seat.ts'
 import {portableDentition} from './enamel-export.js'
 import {portableEye} from '../portrait/cornea.js'
@@ -259,6 +259,13 @@ function scaleExport(out,state){
 }
 
 export async function glb(stage,title,resolution,rig,{state=rig?.state,onGarments,textures=true}={}){
+  const checkWardrobe = () => {
+    checkSurfaceExport(state)
+    if (isFields(rig) && rig.state !== state) {
+      checkSurfaceExport(rig.state)
+    }
+  }
+  checkWardrobe()
   await stage.figure.surface.library.ready()
   const {GLTFExporter}=await import('three/addons/exporters/GLTFExporter.js')
   let assembly,stats
@@ -295,6 +302,7 @@ export async function glb(stage,title,resolution,rig,{state=rig?.state,onGarment
     (await import('./game-hair.js')).gameHair.bind(null,hairOptions):null
   const {out,garments,dispose}=await withTearPixels(items,()=>prepare(stage,title,resolution,true,assembly,rig?.shapes,items,textures,gameHair))
   try{
+    checkWardrobe()
     const animations=[]
     if(rig){
       const {animation,shapeReel}=await import('../rig/animation.js')
@@ -361,17 +369,27 @@ export async function glb(stage,title,resolution,rig,{state=rig?.state,onGarment
     }))
     scaleExport(out,state)
     const bytes=new Uint8Array(await exporter.parseAsync(out,{binary:true,onlyVisible:true,trs:true,animations}))
+    checkWardrobe()
     const orderTextures=stage.look?.faceFidelity===true
     if(!rig&&!orderTextures)return bytes
     const {compactGlb}=await import('../rig/sparse.js')
+    checkWardrobe()
     return compactGlb(bytes,{orderTextures,posed:!rig})
   }finally{dispose()}
 }
 export async function obj(stage,title,state){
+  checkSurfaceExport(state)
   const {OBJExporter}=await import('three/addons/exporters/OBJExporter.js')
+  checkSurfaceExport(state)
   const {out,dispose}=prepare(stage,title,null,false)
   try{
+    checkSurfaceExport(state)
+    if (!(out instanceof T.Group)) {
+      throw new Error('Cannot prepare the OBJ scene.')
+    }
     scaleExport(out,state)
-    return new OBJExporter().parse(out)
+    const text = new OBJExporter().parse(out)
+    checkSurfaceExport(state)
+    return text
   }finally{dispose()}
 }

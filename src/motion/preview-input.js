@@ -1,3 +1,4 @@
+import {cacheableLayers} from '../clothing/surface-preview.ts'
 import {performanceSettings} from '../head/performance.js'
 import {footMotionInputs} from './foot-material.js'
 import {dynamicSoles,usesFootContact} from '../extremities/foot-contact.js'
@@ -24,7 +25,7 @@ export function previewOutfit({look,wardrobe},fits=[]){
   // Include the equipped legacy cuff even while the viewport hides it.
   const cuff=look.stockings>0&&!items.some(i=>i.type==='stocking')
     ? .497+.00128*look.stockTop-.0125 : null
-  return {items,cuff}
+  return {items: cacheableLayers(items), cuff}
 }
 
 // Without a body track the solver starts from the editor pose, including

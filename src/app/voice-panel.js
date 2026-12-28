@@ -5,6 +5,7 @@ import {readVoice,voiceSlot,voiceRate,voiceFps,maxVoiceBytes,maxVoiceSeconds,wav
 import {performanceFps,performanceSlot,readPerformance} from '../motion/performance-take.js'
 import {faceCapture} from './face-capture.js'
 import {characterNotice} from '../character/export-source.js'
+import {checkMeshAction} from '../clothing/rigid-export.ts'
 import './voice.css'
 
 const accept='audio/*,.wav,.mp3,.m4a,.ogg,.flac,.aac,.webm'
@@ -71,6 +72,7 @@ export function voiceLibrary(ctx){
     ctx.motion.stop()
     const face=performanceSlot(key)
     await ctx.task(face?'Exporting face animation…':'Exporting voice animation…',async()=>{
+      checkMeshAction(ctx, 'animation')
       const clip=await load()
       const {zipSync}=await import('fflate')
       const {exportVoice,exportPerformance}=await import('../rig/local.js')
@@ -81,6 +83,7 @@ export function voiceLibrary(ctx){
       if(!face)files[name+ext]=clip.audioBytes
       includeHairNotice(files,groom,studio?.asset,studio?.assetId)
       const notice=characterNotice(ctx.runtime.root,ctx.s,face?'animation':'voice')
+      checkMeshAction(ctx, 'animation')
       await download(zipSync(files,{level:1}),name+(face?'-face.zip':'-voice.zip'),'application/zip',{covered:!!notice,kind:notice})
     })
   }

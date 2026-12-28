@@ -1,3 +1,4 @@
+import regionBindingProblem from './region-binding.ts'
 import {checkWardrobeSize, wardrobeBudget} from './wardrobe-size.js'
 import {meshComparison, sameComparison} from './mesh-snapshot.js'
 import {normalizeWardrobe, selectedGarment, setBaseCoverage} from './wardrobe.js'
@@ -83,6 +84,10 @@ const packetMesh = (data: unknown): ProjectMesh => {
   const [item] = wardrobe.items
   if (wardrobe.items.length !== 1 || !projectMesh(item)) {
     throw new PartReplacementError('Choose a saved garment containing one project mesh.')
+  }
+  const problem = regionBindingProblem(data, item.regions)
+  if (problem !== undefined) {
+    throw new PartReplacementError(problem)
   }
   return item
 }

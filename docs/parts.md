@@ -37,6 +37,12 @@ node scripts/fit/rigid-parts.mts "$work/model.glb" node:0/primitive:0 PART_ID he
 4. Read `humanoit_digest_outfit` before and after: only the replaced layer’s digest should differ. Check `fitStatus` in `humanoit_list_outfit`, then look at the seam from several angles and in motion.
 5. `humanoit_save_project` with a new name, then `humanoit_open_project` on that file to confirm it reopens.
 
+## Keep a finish when renaming a region
+
+In a returned `.garment.json`, match each `geometry.parts[i].region` to a key in the same item's `regions` object. Keys are case sensitive. For example, if you rename a region to `patch`, move its finish to `regions.patch`. If another part still uses the old name, keep that entry too. Check the actual faces and print after the change.
+
+Joining or replacing a mesh stops if a part lacks a finish and an unused region carries one. The message gives the first unmatched part index, starting at zero. Correct the key and retry, or remove the unused finish if you want native defaults. Shared regions, `whole`, ordinary imports and reopening an existing project still work.
+
 ## Rebuild a side in Blender
 
 Build the mesh from the packet's `items[0].geometry.parts[0]`, so the rim is the one the join expects.
