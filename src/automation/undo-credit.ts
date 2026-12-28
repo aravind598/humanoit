@@ -4,16 +4,22 @@
  */
 interface History {
   readonly undo: readonly unknown[]
+  readonly redo: readonly unknown[]
   readonly checkpoint: () => Readonly<{s: unknown}>
 }
 interface Credit {
-  readonly after: unknown
+  readonly state: unknown
   readonly entry: unknown
   readonly tool: string
 }
 
+interface RedoCredit extends Credit {
+  readonly undoEntry: unknown
+}
+
 let owner: unknown = undefined,
-  credits: readonly Credit[] = []
+  credits: readonly Credit[] = [],
+  undone: readonly RedoCredit[] = []
 
 type Run = (editor: unknown, name: unknown, ...rest: readonly unknown[]) => unknown
 type Loader = () => Promise<unknown>
@@ -21,16 +27,21 @@ type Loader = () => Promise<unknown>
 const isFields = (value: unknown): value is Readonly<Record<string, unknown>> =>
     typeof value === 'object' && value !== null,
   isHistory = (editor: unknown): editor is History =>
-    isFields(editor) && Array.isArray(editor['undo']) && typeof editor['checkpoint'] === 'function',
+    isFields(editor) &&
+    Array.isArray(editor['undo']) &&
+    Array.isArray(editor['redo']) &&
+    typeof editor['checkpoint'] === 'function',
   isRunnable = (module: unknown): module is Readonly<{run: Run}> =>
     isFields(module) && typeof module['run'] === 'function',
   isLoader = (load: unknown): load is Loader => typeof load === 'function',
   // The newest step this connection made, or nothing.
   latestCredit = (): Credit | undefined => credits.at(-1),
+  latestRedoCredit = (): RedoCredit | undefined => undone.at(-1),
   // Drop every record. Lost control and a new connection start from nothing.
   forgetCredits = (): void => {
     owner = undefined
     credits = []
+    undone = []
   },
   // Called for each command of a paired session, before it runs.
   recordFor = (connection: unknown): void => {
@@ -39,8 +50,34 @@ const isFields = (value: unknown): value is Readonly<Record<string, unknown>> =>
       owner = connection
     }
   },
-  dropCredit = (): void => {
+  rememberUndo = (editor: History, step: Credit): void => {
+    // Native travel yields; do not transfer an old connection's credit to a new one.
+    if (latestCredit() !== step) {
+      return
+    }
     credits = credits.slice(0, -1)
+    undone = [
+      ...undone,
+      {
+        entry: editor.redo.at(-1),
+        state: editor.checkpoint().s,
+        tool: step.tool,
+        undoEntry: editor.undo.at(-1)
+      }
+    ]
+  },
+  rememberRedo = (editor: History, step: Credit): void => {
+    if (latestRedoCredit() !== step) {
+      return
+    }
+    const kept = credits.filter(step => editor.undo.includes(step.entry))
+    credits = [...kept, {entry: editor.undo.at(-1), state: editor.checkpoint().s, tool: step.tool}]
+    undone = undone.slice(0, -1)
+    const next = latestRedoCredit()
+    if (next !== undefined) {
+      // Native Redo creates a fresh Undo checkpoint, so the next owned step must bind to it.
+      undone = [...undone.slice(0, -1), {...next, undoEntry: editor.undo.at(-1)}]
+    }
   },
   /*
    * Run one command and remember the step it added. Only what `run` does before it first
@@ -52,12 +89,22 @@ const isFields = (value: unknown): value is Readonly<Record<string, unknown>> =>
       const unrecorded: unknown = run()
       return unrecorded
     }
+    const pending = latestRedoCredit()
+    if (
+      pending !== undefined &&
+      (pending.entry !== editor.redo.at(-1) || pending.undoEntry !== editor.undo.at(-1))
+    ) {
+      undone = []
+    }
     const before = editor.undo.at(-1),
       result: unknown = run(),
       entry = editor.undo.at(-1)
+    if (entry !== before) {
+      undone = []
+    }
     if (entry !== before && editor.undo.at(-2) === before) {
       const kept = credits.filter(step => editor.undo.includes(step.entry))
-      credits = [...kept, {after: editor.checkpoint().s, entry, tool}]
+      credits = [...kept, {state: editor.checkpoint().s, entry, tool}]
     }
     return result
   },
@@ -89,4 +136,14 @@ const isFields = (value: unknown): value is Readonly<Record<string, unknown>> =>
     return Object.fromEntries(entries)
   }
 
-export {credit, dropCredit, forgetCredits, latestCredit, recordFor, recordedLoaders}
+export type {Credit}
+export {
+  credit,
+  forgetCredits,
+  latestCredit,
+  latestRedoCredit,
+  recordFor,
+  recordedLoaders,
+  rememberRedo,
+  rememberUndo
+}

@@ -151,6 +151,7 @@ class Outfit extends OutfitMesh {
         return reply
       },
       humanoit_identify_layer: args => this.identify(args, versionOf(this.context)),
+      humanoit_resolve_layer_components: args => this.resolveComponents(args, versionOf(this.context)),
       humanoit_inspect_sewing: args => inspectSewing(this.layer(args.id), versionOf(this.context)),
       humanoit_list_outfit: args => this.#list(args),
       humanoit_read_pattern: args => readPattern(this.layer(args.id), args, versionOf(this.context)),

@@ -23,6 +23,8 @@ npm run dev
 
 The files come from `humanoit.dev`, the same source that the hosted editor uses. The download is about 83 MB. Run the command again at any time. It keeps each file that has a valid hash and downloads only the files that are missing or changed.
 
+To use the editor in its own window instead of a browser tab, see the [desktop window](desktop.md).
+
 ## Restart without rebuilding
 
 Only one `npm run dev` start can check or build the web output at a time in a checkout, even on different ports. A competing start exits with a message. Wait for the first to finish and retry. If a start was killed and the message persists, first confirm that no start is still building or checking the output. Then remove only the empty `output/web-build.lock` directory and run `npm run dev` again.

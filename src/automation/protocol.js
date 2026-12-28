@@ -44,6 +44,12 @@ export const commands={
         "Take back your own latest edit through the editor's Undo, leaving it on the user's Redo. Pass the tool that made it. Covers edits made since you connected that finish at once: outfit, dye, sliders, rotation poses, smoothing by vertex ID and hair grooming. Refuses, changing nothing, if anything changed since or for imports, fits, hairstyle changes, painting, bakes and New Human. Never touches files. Requires control.",
       inputSchema: z.strictObject({tool: z.string().max(80)}),
       outputSchema: z.strictObject({next: z.string().nullable(), undone: z.string()})
+    },
+    humanoit_redo_edit: {
+      description:
+        "Reapply your own edit taken back through humanoit_undo_edit in this connection. Pass the original tool. Uses the editor's Redo, refuses changed history, and never touches files. Requires control.",
+      inputSchema: z.strictObject({tool: z.string().max(80)}),
+      outputSchema: z.strictObject({next: z.string().nullable(), redone: z.string()})
     }
   }),
   humanoit_inspect:{

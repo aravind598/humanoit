@@ -7,6 +7,7 @@ Take one part out of a GLB, wear it, replace it, or split it, rebuild one side a
 - A GLB is in metres, +Y up, +Z forward. A `.garment.json` packet is in millimetres on the same axes. A joint packet (`head`, `hand_l`, …) is measured from that joint. A `garment` packet is absolute, in the spread-arm fitting pose.
 - A source `partId` (`p…-0`) names one primitive of one exact file. Any new export changes it. `PART_ID-m…` and `PART_ID-r…` name the two sides of a mask.
 - A worn layer ID (a UUID) names one layer in the outfit. Import returns it as `added`, and `replace` keeps it. Never pass one kind of ID where the other is asked.
+- A live component ID (`figure/6/0`) names the current scene path, not a worn layer. Resolve the worn ID to its current component IDs with `humanoit_resolve_layer_components({id, version})`; re-resolve after edits before inspecting or highlighting that component.
 - A mask is `{"id":"PART_ID","faces":[0,1]}` with zero-based faces in source order. Pick them in [the part preview](geometry-inspection.md#preview-the-parts) or propose them with a rule. Explode in the preview never changes face numbers.
 - A rigid `projectProp` in a rigged GLB preserves the fitted positions and binds every vertex to its declared joint, including rejoined regions. Export refuses a missing joint rather than guessing nearby skin weights. Fitted garments retain their existing surface binding.
 
@@ -44,6 +45,8 @@ Build the mesh from the packet's `items[0].geometry.parts[0]`, so the rim is the
 
 A rebuilt triangle that occupies the same three geometric positions as a remainder triangle after seam snapping is refused, even if its winding or UVs differ. Rebuild the missing side, rather than laying another face on the remainder; the refused join writes no packet.
 
+Original converter split packets from different sources or masks are also refused. The join report distinguishes matching split tags from unchecked provenance (for example externally rebuilt parts); zero open edges alone cannot demonstrate that every closed component was retained. Compare both sides with the original whole.
+
 ## Undo
 
 `humanoit_restore_layer` puts back the last replaced layer, with the `version` that the replacement returned, only before any other outfit change. After that, use **Undo** in the editor: one step per import or replacement. A version from before a change is refused, so list the outfit again.
@@ -57,7 +60,7 @@ A rebuilt triangle that occupies the same three geometric positions as a remaind
 ## Known gaps
 
 - A box cut can zigzag, because it takes whole triangles by their centres. Look at the edge before you rebuild.
-- Flat-shaded meshes repeat every vertex, so a mesh of up to 1,000 islands still lists them per face ([#351](https://github.com/aravind598/humanoit/issues/351)). Use a mask.
+- Flat-shaded meshes repeat every vertex, so a mesh of up to 1,000 islands lists them per face unless you add `--join-edges` to the list command ([#351](https://github.com/aravind598/humanoit/issues/351)). Touching parts then merge, and a mask separates them.
 - A joined curved surface can show a shading line along the cut ([#315](https://github.com/aravind598/humanoit/issues/315)).
 
 ## What stays uninspected

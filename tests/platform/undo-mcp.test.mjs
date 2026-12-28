@@ -11,6 +11,7 @@ const undo = []
 /** @type {unknown[]} */
 const garments = []
 const nothing = () => undefined
+let openDialog = false
 /** @type {(state: Readonly<Record<string, unknown>>) => void} */
 const rename = state => {
   Reflect.set(state, 'name', 'Person')
@@ -44,11 +45,14 @@ const editor = {
   /** @type {Record<string, unknown>} */
   s: {},
   tab: 'Hair',
-  travel: async () => {
+  /** @type {(direction: number) => Promise<void>} */
+  travel: async direction => {
     await Promise.resolve()
-    const step = undo.pop()
+    const from = direction < 0 ? undo : redo,
+      to = direction < 0 ? redo : undo,
+      step = from.pop()
     if (step) {
-      redo.push(editor.checkpoint())
+      to.push(editor.checkpoint())
       editor.s = globalThis.structuredClone(step.s)
     }
   },
@@ -81,6 +85,7 @@ const edited = async () => {
   garments.length = 0
   editor.gazeGoal = null
   editor.motion.active = false
+  openDialog = false
   editor.origin = {id: 'first'}
   editor.travel = travel
   editor.s = {
@@ -94,12 +99,12 @@ const edited = async () => {
 }
 const history = () => text([editor.s, undo, redo])
 // Passes only when the refusal left the character and both lists as they were.
-/** @type {(reason: string, tool?: string) => Promise<void>} */
-const refuses = async (reason, tool = 'humanoit_set_hair_color') => {
+/** @type {(reason: string, tool?: string, name?: string) => Promise<void>} */
+const refuses = async (reason, tool = 'humanoit_set_hair_color', name = 'humanoit_undo_edit') => {
   const before = history()
   let message = 'nothing was refused'
   try {
-    await call('humanoit_undo_edit', {tool})
+    await call(name, {tool})
   } catch (error) {
     message = String(error)
   }
@@ -229,8 +234,125 @@ const interleaved = async () => {
   await pending
   await refuses('not one you can undo')
 }
+// Redo must replay native history, not issue another edit command.
+const redoOwned = async () => {
+  await edited()
+  const before = text(undo.at(0)?.s),
+    firstEdit = text(editor.s)
+  const listed = await call('humanoit_list_face_groom', {})
+  await call('humanoit_clear_face_groom', {expected: listed['revision'], region: 'brows'})
+  const secondEdit = text(editor.s)
+  await call('humanoit_undo_edit', {tool: 'humanoit_clear_face_groom'})
+  await call('humanoit_undo_edit', {tool: 'humanoit_set_hair_color'})
+  verify('both edits undone', text(editor.s) === before && undo.length === 0 && redo.length === 2)
+  const first = await call('humanoit_redo_edit', {tool: 'humanoit_set_hair_color'})
+  verify('first edit replayed', text(editor.s) === firstEdit && undo.length === 1 && redo.length === 1)
+  verify('next redo tool is named', first['next'] === 'humanoit_clear_face_groom')
+  const second = await call('humanoit_redo_edit', {tool: 'humanoit_clear_face_groom'})
+  verify('both edits replayed', text(editor.s) === secondEdit && undo.length === 2 && redo.length === 0)
+  verify('last redo receipt', second['redone'] === 'humanoit_clear_face_groom' && second['next'] === null)
+  await call('humanoit_undo_edit', {tool: 'humanoit_clear_face_groom'})
+  verify('redo can be undone', text(editor.s) === firstEdit)
+  await call('humanoit_redo_edit', {tool: 'humanoit_clear_face_groom'})
+  verify('redo can be repeated after undo', text(editor.s) === secondEdit)
+}
+
+const redoName = 'humanoit_redo_edit',
+  hairTool = 'humanoit_set_hair_color',
+  noRedo = 'not one you can redo',
+  undone = async () => {
+    await edited()
+    await call('humanoit_undo_edit', {tool: hairTool})
+  }
+/** @type {(change: () => void, reason?: string, tool?: string) => Promise<void>} */
+const afterUndo = async (change, reason = noRedo, tool = hairTool) => {
+  await undone()
+  change()
+  await refuses(reason, tool, redoName)
+}
+const redoRefusals = async () => {
+  await edited()
+  await refuses(noRedo, hairTool, redoName)
+  await afterUndo(nothing, 'came from humanoit_set_hair_color', 'humanoit_wear_garment')
+  await afterUndo(() => {
+    editor.edit(rename)
+  })
+  await afterUndo(() => {
+    editor.s['name'] = 'Renamed'
+  })
+  await afterUndo(() => {
+    editor.origin = {id: 'second'}
+  })
+  await afterUndo(() => {
+    session.socket = {}
+  })
+  await afterUndo(() => {
+    revokeWork(session, 'control')
+  })
+  await afterUndo(() => {
+    session.access = 'inspect'
+  }, 'Inspect only')
+  await afterUndo(() => {
+    editor.motion.active = true
+  }, 'Stop motion')
+  await afterUndo(() => {
+    editor.gazeGoal = [0, 0, 1]
+  }, 'Stop motion')
+  await afterUndo(() => {
+    garments.push({instance: {pinIndices: () => [3]}})
+  }, 'Stop motion')
+  await afterUndo(() => {
+    openDialog = true
+  }, 'Finish the open dialog')
+}
+const redoDivergence = async () => {
+  // Native history travel creates a new entry even when state and list lengths match.
+  await undone()
+  await editor.travel(1)
+  await editor.travel(-1)
+  await refuses(noRedo, hairTool, redoName)
+  await undone()
+  await call('humanoit_set_hair_color', {color: '#333333'})
+  await refuses(noRedo, hairTool, redoName)
+}
+const redoFailed = async () => {
+  await undone()
+  editor.travel = async () => {
+    await Promise.resolve()
+    const step = redo.pop()
+    if (step) {
+      undo.push(step)
+    }
+  }
+  await refuses('Nothing changed', hairTool, redoName)
+  editor.travel = travel
+  await call(redoName, {tool: hairTool})
+  verify('failed redo can retry', undo.length === 1 && redo.length === 0)
+}
+const revokedDuringTravel = async () => {
+  await undone()
+  editor.travel = async direction => {
+    await travel(direction)
+    revokeWork(session, 'control')
+  }
+  await call(redoName, {tool: hairTool})
+  await refuses(foreign)
+  await edited()
+  editor.travel = async direction => {
+    await travel(direction)
+    revokeWork(session, 'control')
+  }
+  await call('humanoit_undo_edit', {tool: hairTool})
+  await refuses(noRedo, hairTool, redoName)
+}
+
 const checks = async () => {
   await repeated()
+  await redoOwned()
+  await redoRefusals()
+  await redoDivergence()
+  await redoFailed()
+  await revokedDuringTravel()
   await refusals()
   await interleaved()
   await reselected()
@@ -240,7 +362,7 @@ const checks = async () => {
 
 Object.defineProperty(globalThis, 'document', {
   configurable: true,
-  value: {querySelector: nothing}
+  value: {querySelector: () => (openDialog ? {matches: () => false} : null)}
 })
 
 // A failed check leaves a rejection, which fails the test run.

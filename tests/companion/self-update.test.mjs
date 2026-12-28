@@ -26,13 +26,15 @@ async function fixture(t){
 }
 
 test('CLI replaces the service, keeps the paired tab and rejects arbitrary releases',async t=>{
+  const cwd = globalThis.process.cwd()
+  // Activation changes cwd. Leave the release before the fixture removes it on Windows.
+  t.after(() => { globalThis.process.chdir(cwd) })
   const {root,item}=await fixture(t)
-  const cwd=process.cwd()
   const old='0123456789abcdef'
   const server=await managedServer(join(root,old),companionServer,{port:0,grantFile:join(root,'test-grants.json')})
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
-  t.after(()=>{process.chdir(cwd);server.close();server.closeAllConnections()})
+  t.after(()=>{server.close();server.closeAllConnections()})
   const local='http://127.0.0.1:'+server.address().port,origin='http://127.0.0.1:5850'
   const page=await (await fetch(local+'/connect?'+new URLSearchParams({origin,nonce:randomUUID()}))).text()
   const challenge=page.match(/'X-Humanoit-Approval':'([\w-]+)'/)[1]
@@ -54,15 +56,38 @@ test('CLI replaces the service, keeps the paired tab and rejects arbitrary relea
   assert.equal((await update()).status,200)
 })
 
+/**
+ * @param {unknown} item - Synthetic fixture manifest item.
+ * @returns {string} The release digest used by the local preparation path.
+ */
+function stagedDigest(item) {
+  if (item === null || typeof item !== 'object' || !('sha256' in item) || typeof item.sha256 !== 'string') {
+    throw new Error('Missing synthetic release digest.')
+  }
+  return item.sha256
+}
+
 test('tampered downloads, ambiguous paths and changed installed code cannot activate',async t=>{
   const {root,item}=await fixture(t)
   const manifest={protocol:1,downloads:[item]}
   assert.throws(()=>releaseItem(manifest,'f'.repeat(64)))
   assert.throws(()=>releaseItem({...manifest,downloads:[{...item,file:'../x'}]},item.sha256))
   const archive=await readFile(join(root,'.local',item.file))
+  const digest = stagedDigest(item)
+  const destination = join(root, digest.slice(0, 16))
+  // A directory without the release files is not a successful retry.
+  await mkdir(destination)
+  const sentinel = join(destination, 'not-a-release')
+  await writeFile(sentinel, 'occupied')
+  await assert.rejects(prepareRelease(root, 'local', digest))
+  assert.equal(await readFile(sentinel, 'utf8'), 'occupied')
+  await rm(destination, {recursive: true})
   const dir=await unpackRelease(root,item,archive)
+  assert.equal(await unpackRelease(root, item, archive), dir)
+  assert.equal(await prepareRelease(root, 'local', digest), dir)
   await writeFile(join(dir,'companion/main.mjs'),'changed')
   await assert.rejects(prepareRelease(root,'local',item.sha256),/changed/)
+  assert.equal(await readFile(join(dir, 'companion/main.mjs'), 'utf8'), 'changed')
   archive[0]^=1
   await assert.rejects(unpackRelease(root,item,archive),/checksum/)
   const unsafe=zipSync({'Humanoit Companion/../../outside':Buffer.from('bad')})

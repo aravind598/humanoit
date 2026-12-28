@@ -5,6 +5,7 @@ import {createSurface,studioLook} from '../studio/fabric.js'
 import {makeLight} from '../studio/rig-light.js'
 import {createToeRefinement} from '../extremities/toe-refinement.js'
 import {contactSurface} from '../studio/contact-surface.js'
+import {previewReady,previewScene} from '../studio/lean-skin.ts'
 
 const width=224,height=168
 const cache=new Map()
@@ -110,6 +111,7 @@ async function makeStudio(body){
     contact?.dispose()
     target.dispose()
   }
+  previewScene(body,scene,target)
   return {body,draw,dispose}
 }
 
@@ -137,6 +139,7 @@ function schedule(){
           studio=null
           studio=await makeStudio(body)
         }
+        await previewReady(stage,body,canvas,ctx)
         if(!canvas.isConnected||stage!==ctx.stage||body!==ctx.body)return
         cache.set(key,studio.draw(stage.renderer,identity,side,recipe))
         if(cache.size>32)cache.delete(cache.keys().next().value)

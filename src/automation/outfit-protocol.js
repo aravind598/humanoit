@@ -133,6 +133,18 @@ export const commands={
     }),
     readOnly: true
   },
+  humanoit_resolve_layer_components: {
+    description:
+      'Link a worn projectProp or projectGarment ID and current outfit version to its live mesh component IDs for humanoit_inspect_geometry and humanoit_audit_character. Requires control. Stop motion and show the worn layer first. Hidden or not-yet-fitted layers are unavailable. Re-resolve after edits or changes to the scene; neither a path nor layout is a persistent layer identity. No names, files or selection changes.',
+    inputSchema: z.strictObject({id, version}),
+    outputSchema: z.strictObject({
+      components: z.array(z.string().min(1).max(256)).max(256),
+      id,
+      unavailable: z.string().max(180).optional(),
+      version
+    }),
+    readOnly: true
+  },
   humanoit_restore_layer: {
     description:
       'Put back the layer that the last humanoit_import_garment replace swapped out. Pass its ID and the version returned by that replacement. Works once, only before any other outfit change and while editor control is kept. Requires control. Undoable.',

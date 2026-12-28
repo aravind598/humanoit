@@ -345,20 +345,20 @@ for (const {tooLong, tooMany} of [fixture.limits]) {
 }
 assert.equal(JSON.stringify(start), stored)
 
-// Without a usable row nothing is measured. A row's report stands in for another inspector's.
 for (const row of fixture.refused) {
   const {id: part = id, patch, reason, report} = row,
-    request = {bytes: model(patch), id: part, inspect: inspectGLB},
     unknown = {unknown: reason},
     values = {counts: unknown, material: unknown, outline: unknown, samples: unknown, worldBounds: unknown},
     wanted = Object.assign(values, {id: part, version: 1})
   if (report) {
     Object.assign(report, {rows: [{id: part}]})
   }
+  /** @type {Parameters<typeof measurePart>[0]['inspect']} Refusal needs deliberately unusable reports. */
+  let inspect = inspectGLB
   if ('report' in row) {
-    request.inspect = () => report
+    inspect = () => report
   }
-  assert.deepEqual(measurePart(request), wanted, reason)
+  assert.deepEqual(measurePart({bytes: model(patch), id: part, inspect}), wanted, reason)
 }
 
 // Nothing is changed, and invalid requests or a failing inspector throw.

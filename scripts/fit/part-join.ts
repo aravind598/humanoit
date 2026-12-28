@@ -15,6 +15,7 @@ interface Edge {
   readonly uses: readonly [number, number]
 }
 type Same = (point: string) => string
+type SplitIdentity = 'matching' | 'unchecked'
 interface Match {
   readonly cut: boolean
   readonly joined: readonly Edge[]
@@ -41,6 +42,36 @@ const digits = 3,
   }),
   lanes = {last: 2, triangle: 3, xyz: 3},
   piecesOf = (mesh: unknown): readonly Piece[] => geometry.parse(mesh).parts,
+  /**
+   * Converter split regions name the source, side and face-mask digest.
+   * Matching tags do not prove coverage after edits; external packets may have no tag.
+   * @param {readonly Piece[]} kept - Remainder regions.
+   * @param {readonly Piece[]} added - Regions being rejoined.
+   * @returns {SplitIdentity} Whether both packets have matching split tags.
+   */
+  checkSplitIdentity = (kept: readonly Piece[], added: readonly Piece[]): SplitIdentity => {
+    const names = new Set(kept.map(({region}) => region)),
+      tag = /^(?<source>p[\da-f]{16}-\d+)-(?<side>[rm])(?<mask>[\da-f]{12})$/u,
+      restTag = kept.length === 1 ? tag.exec(kept.at(0)?.region ?? '')?.groups : undefined,
+      partTag = added.length === 1 ? tag.exec(added.at(0)?.region ?? '')?.groups : undefined
+    if (added.some(({region}) => names.has(region))) {
+      throw new Error('Both packets use the same region name. Rename the region of the rebuilt part.')
+    }
+    if (!restTag || !partTag) {
+      return 'unchecked'
+    }
+    if (restTag.source !== partTag.source) {
+      throw new Error(
+        'The split packets name different sources. Choose the matching selected and rest packets.'
+      )
+    }
+    if (restTag.mask !== partTag.mask || restTag.side === partTag.side) {
+      throw new Error(
+        'The split packets name different masks or sides. Choose the matching selected and rest packets.'
+      )
+    }
+    return 'matching'
+  },
   place = (point: string): Point => {
     const [x = 0, y = 0, depth = 0] = point.split(' ').map(Number)
     return [x, y, depth]
@@ -116,6 +147,14 @@ const digits = 3,
     }
     return point => same.get(point) ?? point
   },
+  validateEdgeUses = (joined: readonly Edge[]): void => {
+    if (joined.some(edge => total(edge) > sides)) {
+      throw new Error('More than two triangles would share an edge. The joined mesh is not manifold.')
+    }
+    if (joined.some(edge => edge.uses.includes(sides))) {
+      throw new Error('Two triangles walk a shared edge the same way. Make every face point outward.')
+    }
+  },
   matchOf = (
     kept: readonly Piece[],
     moved: readonly Piece[],
@@ -143,16 +182,16 @@ const digits = 3,
     // Nearby open points of the whole surface merge too, or noise only it holds would excuse a real hole.
     const open = pointsOf(exact.left),
       centres = open.map(point => place(point)),
-      near = pointsOf(own).filter(point => nearest(place(point), centres).distance <= tolerance)
-    return compare(weld([...open, ...near]))
+      near = pointsOf(own).filter(point => nearest(place(point), centres).distance <= tolerance),
+      rounded = compare(weld([...open, ...near]))
+    if (rounded.cut && rounded.unmatched.length === 0) {
+      // Rounding can hide a thin triangle. Its exact edges still go into the saved packet.
+      validateEdgeUses(exact.joined)
+    }
+    return rounded
   },
   validateJoined = (joined: readonly Edge[], kept: readonly Piece[], moved: readonly Piece[]): void => {
-    if (joined.some(edge => total(edge) > sides)) {
-      throw new Error('More than two triangles would share an edge. The joined mesh is not manifold.')
-    }
-    if (joined.some(edge => edge.uses.includes(sides))) {
-      throw new Error('Two triangles walk a shared edge the same way. Make every face point outward.')
-    }
+    validateEdgeUses(joined)
     // Opposite copies pair every edge but cannot enclose the rebuilt surface.
     const remainderFaces = new Set(triangleKeys(kept))
     for (const face of triangleKeys(moved)) {
@@ -168,15 +207,15 @@ const digits = 3,
    * @param {Packets} packets - Joint or garment, remainder, rebuilt part, and the whole surface when it
    *   has openings of its own.
    * @param {string} label - Name of the joined layer.
-   * @returns {object} Serialized one-item wardrobe and the number of edges that stay open.
+   * @returns {object} Serialized one-item wardrobe, open edges and split-tag correspondence.
    */
   joinParts = (
     {joint, part: added, rest: kept, whole}: Packets,
     label: string
-  ): Readonly<{bytes: Uint8Array; openEdges: number}> => {
+  ): Readonly<{bytes: Uint8Array; openEdges: number; splitIdentity: SplitIdentity}> => {
     const addedPieces = piecesOf(added.geometry),
       keptPieces = piecesOf(kept.geometry),
-      names = new Set(keptPieces.map(({region}) => region)),
+      splitIdentity = checkSplitIdentity(keptPieces, addedPieces),
       before = edgesOf(keptPieces),
       rim = rimOf(before),
       wholePieces = whole === undefined ? [] : piecesOf(whole.geometry),
@@ -197,9 +236,9 @@ const digits = 3,
     if (joint !== (kept.type === 'projectGarment' ? 'garment' : kept.geometry.anchor)) {
       throw new Error("The joint or garment argument does not match the packets. Give the remainder's own.")
     }
-    if (addedPieces.some(({region}) => names.has(region))) {
-      throw new Error('Both packets use the same region name. Rename the region of the rebuilt part.')
-    }
+    // The original surface must contain the remainder's edges. Split tags
+    // are checked separately because closed components can disappear
+    // without leaving unmatched edges.
     if (whole !== undefined && before.some(({key}) => !surfaceKeys.has(key))) {
       throw new Error(
         'The third packet does not hold the whole remainder. Give the surface as exported before the split.'
@@ -259,7 +298,7 @@ const digits = 3,
         regions: Object.assign(globalThis.structuredClone(added.regions), kept.regions)
       })
     )
-    return {bytes: checkWardrobeSize(wardrobe).bytes, openEdges: left.length}
+    return {bytes: checkWardrobeSize(wardrobe).bytes, openEdges: left.length, splitIdentity}
   }
 
 export {type Mesh, joinParts}
