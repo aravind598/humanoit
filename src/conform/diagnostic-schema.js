@@ -2,26 +2,63 @@ import {z} from 'zod'
 import {geometryQuery} from '../automation/controls-protocol.js'
 
 // Validate optional diagnostics without changing the published v1 row contract.
-const n=z.int().nonnegative(),value=z.number(),point=z.tuple([value,value,value])
-const name=z.string().max(64),box=z.tuple([point,point]),pair=z.tuple([n,n])
-const unavailable=z.strictObject({unavailable:z.string()})
-const island=z.strictObject({vertex:n,vertices:n})
-const hit=z.strictObject({vertex:n,distance:value,world:point,targetWorld:point,nearRegion:name.nullable()})
-const context={targetLayout:name.optional(),scope:name.optional()}
-const clearance=z.union([unavailable.extend(context),z.strictObject({...context,
-  triangleContact:z.boolean().nullable(),contactExamples:z.array(pair).max(4),samples:n.max(256),
-  nearest:hit.nullable(),insideSamples:n.nullable(),deepest:hit.nullable(),method:z.string()})])
-const pose=z.union([unavailable,z.strictObject({
-  joint:name,axis:z.enum(['x','y','z']),degrees:value,affected:n,collapsed:n,
-  worst:z.strictObject({ratio:value,triangle:n}).nullable(),clearance:clearance.optional()
-})])
-const overlap=z.union([z.strictObject({complete:z.literal(false),reason:name}),
-  z.strictObject({complete:z.boolean(),pairs:n,examples:z.array(pair).max(4)})])
-const rig=z.strictObject({
-  invalid:n,unweighted:n,maxInfluences:n,weakDominance:n,suspects:z.array(n).max(6),
-  bilateral:n,mixedSides:z.array(n).max(6),unusedJoints:n,regions:z.array(name).max(32),
-  joints:z.array(z.strictObject({name,region:name.nullable(),world:point.nullable()})).max(32),
-  selected:z.strictObject({vertices:n,example:n,bounds:box}).nullable().optional()
+const n = z.int().nonnegative(),
+  value = z.number(),
+  point = z.tuple([value, value, value])
+const name = z.string().max(64),
+  box = z.tuple([point, point]),
+  pair = z.tuple([n, n])
+const unavailable = z.strictObject({unavailable: z.string()})
+const island = z.strictObject({vertex: n, vertices: n})
+const hit = z.strictObject({
+  vertex: n,
+  distance: value,
+  world: point,
+  targetWorld: point,
+  nearRegion: name.nullable()
+})
+const context = {targetLayout: name.optional(), scope: name.optional()}
+const clearance = z.union([
+  unavailable.extend(context),
+  z.strictObject({
+    ...context,
+    triangleContact: z.boolean().nullable(),
+    contactExamples: z.array(pair).max(4),
+    samples: n.max(256),
+    nearest: hit.nullable(),
+    insideSamples: n.nullable(),
+    deepest: hit.nullable(),
+    method: z.string()
+  })
+])
+const pose = z.union([
+  unavailable,
+  z.strictObject({
+    joint: name,
+    axis: z.enum(['x', 'y', 'z']),
+    degrees: value,
+    affected: n,
+    collapsed: n,
+    worst: z.strictObject({ratio: value, triangle: n}).nullable(),
+    clearance: clearance.optional()
+  })
+])
+const overlap = z.union([
+  z.strictObject({complete: z.literal(false), reason: name}),
+  z.strictObject({complete: z.boolean(), pairs: n, examples: z.array(pair).max(4)})
+])
+const rig = z.strictObject({
+    invalid: n,
+    unweighted: n,
+    maxInfluences: n,
+    weakDominance: n,
+    suspects: z.array(n).max(6),
+    bilateral: n,
+    mixedSides: z.array(n).max(6),
+    unusedJoints: n,
+    regions: z.array(name).max(32),
+    joints: z.array(z.strictObject({name, region: name.nullable(), world: point.nullable()})).max(32),
+    selected: z.strictObject({vertices: n, example: n, bounds: box}).nullable().optional()
   }),
   verdictBounds = {faces: 2, listed: 6, vertices: 1},
   verdictJoint = z.strictObject({distance: value.nonnegative(), name: name.nullable()}),
@@ -46,10 +83,21 @@ const rig=z.strictObject({
     checks: z.array(verdictLimit).max(verdictKinds.length),
     requested: geometryQuery.shape.limits.unwrap()
   })
-const anatomy=z.strictObject({height:value,chest:value,waist:value,hips:value,waistHipRatio:value.nullable(),
-  shoulderHeightDelta:value,landmarks:z.record(name,point)})
-const change=z.strictObject({metrics:z.record(name,value.nullable()),landmarks:z.array(point.nullable()).max(8),
-  changedRegions:z.array(name).max(64),bounds:box})
+const anatomy = z.strictObject({
+  height: value,
+  chest: value,
+  waist: value,
+  hips: value,
+  waistHipRatio: value.nullable(),
+  shoulderHeightDelta: value,
+  landmarks: z.record(name, point)
+})
+const change = z.strictObject({
+  metrics: z.record(name, value.nullable()),
+  landmarks: z.array(point.nullable()).max(8),
+  changedRegions: z.array(name).max(64),
+  bounds: box
+})
 /**
  * @typedef {'ignoredAlpha' | 'invalidPbr' | 'textureWithoutUV'} MaterialCode
  * @typedef {Readonly<{color?: readonly number[] | null, metallic?: number | null, missingUV: readonly string[], mode: string, opacity: number | null, roughness?: number | null, slot: number}>} Reading
@@ -57,20 +105,50 @@ const change=z.strictObject({metrics:z.record(name,value.nullable()),landmarks:z
  * @typedef {Readonly<{readings: readonly Reading[], total: number}>} Finishes
  */
 
-export const diagnosticResult=z.union([unavailable,z.strictObject({
-  layout:name,connectivity:z.strictObject({islands:n,unused:n,skipped:n,largest:z.array(island).max(6),smallest:island.nullable()}),
-  uv0:z.strictObject({invalidUV:n,collapsedUV:n,outside:n,maxAspect:value.nullable(),texelsPerMetre:value.nullable(),overlap}).nullable(),
-  cost:z.strictObject({triangles:n,estimatedDraws:n,rgba8Bytes:n,unresolvedMaps:n,unresolvedBaseColor:z.boolean(),
-    materialScanTruncated:z.boolean(),exceeded:z.array(name).max(3).optional()}),
+export const diagnosticResult = z.union([
+    unavailable,
+    z.strictObject({
+      layout: name,
+      connectivity: z.strictObject({
+        islands: n,
+        unused: n,
+        skipped: n,
+        largest: z.array(island).max(6),
+        smallest: island.nullable()
+      }),
+      uv0: z
+        .strictObject({
+          invalidUV: n,
+          collapsedUV: n,
+          outside: n,
+          maxAspect: value.nullable(),
+          texelsPerMetre: value.nullable(),
+          overlap
+        })
+        .nullable(),
+      cost: z.strictObject({
+        triangles: n,
+        estimatedDraws: n,
+        rgba8Bytes: n,
+        unresolvedMaps: n,
+        unresolvedBaseColor: z.boolean(),
+        materialScanTruncated: z.boolean(),
+        exceeded: z.array(name).max(3).optional()
+      }),
       limits: z.lazy(() => verdictReport).optional(),
-  rig:rig.nullable(),anatomy:z.union([anatomy,unavailable]).optional(),clearance:clearance.optional(),
-  poseMethod:z.string().optional(),poses:z.array(pose).max(4).optional(),metricNames:z.array(name).length(7),
+      rig: rig.nullable(),
+      anatomy: z.union([anatomy, unavailable]).optional(),
+      clearance: clearance.optional(),
+      poseMethod: z.string().optional(),
+      poses: z.array(pose).max(4).optional(),
+      metricNames: z.array(name).length(7),
       // Face IDs, bounded like the eight vertex IDs of a query.
       defects: z
         .strictObject({degenerate: geometryQuery.shape.vertices, nonManifold: geometryQuery.shape.vertices})
         .required()
         .optional(),
-  snapshot:geometryQuery.shape.baseline.unwrap(),change:z.union([change,unavailable]).optional()
+      snapshot: geometryQuery.shape.baseline.unwrap(),
+      change: z.union([change, unavailable]).optional()
     })
   ]),
   extents = {bindings: 32, channels: 3, one: 1, rgba: 4, shown: 8, zero: 0},

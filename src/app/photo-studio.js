@@ -1,39 +1,53 @@
 // The current editor owns authorization, pose suspension and texture baking.
-const sessions=new WeakMap()
+const sessions = new WeakMap()
 /**
  * @param {{readonly loading?:boolean, readonly s:unknown, readonly origin:unknown, readonly snapshot:()=>unknown, readonly task:(title:string,work:()=>Promise<ArrayBuffer|undefined>)=>Promise<unknown>,readonly modal?:OpenModal}} ctx - Editor session.
  * @param {unknown} state - Expected project identity.
  * @param {unknown} origin - Expected project location.
  * @param {string} fingerprint - Serialized project at launch.
  */
-export async function photoStudio(ctx,state,origin,fingerprint){
+export async function photoStudio(ctx, state, origin, fingerprint) {
   if (ctx.loading === true || sessions.has(ctx)) {
     return
   }
-  const session=new AbortController()
-  sessions.set(ctx,session)
-  const current=()=>!session.signal.aborted&&ctx.s===state&&ctx.origin===origin
-  const valid=()=>current()&&JSON.stringify(ctx.snapshot())===fingerprint
-  window.addEventListener('pagehide',()=>session.abort(),{signal:session.signal})
-  try{
-    if(!valid())return
-    const bytes=await ctx.task('Preparing Photo Studio…',async()=>{
-      const {exportAsset}=await import('./export.js')
-      if(!valid())return
+  const session = new AbortController()
+  sessions.set(ctx, session)
+  const current = () => !session.signal.aborted && ctx.s === state && ctx.origin === origin
+  const valid = () => current() && JSON.stringify(ctx.snapshot()) === fingerprint
+  window.addEventListener('pagehide', () => session.abort(), {signal: session.signal})
+  try {
+    if (!valid()) {
+      return
+    }
+    const bytes = await ctx.task('Preparing Photo Studio…', async () => {
+      const {exportAsset} = await import('./export.js')
+      if (!valid()) {
+        return
+      }
       let snapshot
-      const ok=await exportAsset(ctx,'glb',(data,name,type)=>{
-        if(!valid())return false
-        if(type!=='model/gltf-binary'||!(data instanceof Uint8Array)||data.length>192000000)
-          throw Error('Photo Studio needs a posed GLB up to 192 MB.')
-        snapshot=data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength)
-        return true
-      },{textures:true,current:valid})
-      if(ok&&valid())return snapshot
+      const ok = await exportAsset(
+        ctx,
+        'glb',
+        (data, name, type) => {
+          if (!valid()) {
+            return false
+          }
+          if (type !== 'model/gltf-binary' || !(data instanceof Uint8Array) || data.length > 192000000) {
+            throw Error('Photo Studio needs a posed GLB up to 192 MB.')
+          }
+          snapshot = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+          return true
+        },
+        {textures: true, current: valid}
+      )
+      if (ok && valid()) {
+        return snapshot
+      }
     })
     if (bytes instanceof ArrayBuffer && valid() && ctx.modal) {
       await showSnapshot(bytes, session, {current, modal: ctx.modal, valid})
     }
-  }finally{
+  } finally {
     session.abort()
     sessions.delete(ctx)
   }
