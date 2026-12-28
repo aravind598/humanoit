@@ -5020,7 +5020,7 @@
   "Expected a valid GLB 2.0 file.": "Diperlukan file GLB 2.0 yang valid.",
   "Expected all eight face LODs.": "Diperlukan kedelapan LOD wajah.",
   "Expected centimetres, degrees and Y-up coordinates.": "Diperlukan sentimeter, derajat, dan koordinat Y ke atas.",
-  "Expected MetaHuman body DNA 2.5. Received": "Diperlukan DNA tubuh MetaHuman 2.5. Diterima",
+  "Expected MetaHuman body DNA 2.5 or 2.8. Received": "Diperlukan DNA tubuh MetaHuman 2.5 atau 2.8. Diterima",
   "Expression applied to the face": "Ekspresi diterapkan ke wajah",
   "External projects open as copies": "Proyek eksternal dibuka sebagai salinan",
   "Extra oil across the forehead and nose.": "Minyak tambahan di dahi dan hidung.",

@@ -1,3 +1,4 @@
+import {garmentFrames} from './garment-frame.ts'
 import {sandMovementFilter} from '../head/body-surface.js'
 import {isRigid, reportOverlap, seatSkin} from './rigid-seat.ts'
 import {previewSurfaceMesh} from './preview-geometry.js'
@@ -90,6 +91,7 @@ export function garmentPreview(body,model,base,groups,shells){
 export function createTailored(body,item,{refresh,identity,prepared}={}){
   const group=new Group(),pins=new Map()
   let key,geometry,rest,ref,mesh,cut,pose,collar,base,positions,strain,cloth,last,drag,peak=0,dirty=false
+  const frames = garmentFrames(() => item)
   const support={triangles:body.triangles}
   let contacts,previewPositions,previewNormals,worker
   function cancelFit(){
@@ -150,6 +152,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     }
   }
   function clear(){
+    frames.disconnect()
     cancelFit()
     mesh?.removeFromParent()
     mesh?.geometry.dispose()
@@ -201,6 +204,9 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     }else if(!body.dynamicPreview&&nightDesigns[item.type])previewSurfaceMesh(mesh)
     mesh.castShadow=mesh.receiveShadow=true
     group.add(mesh)
+    if (canonical) {
+      frames.connect(group, mesh, cut, positions)
+    }
     cloth={positions,indices:cut.indices,thickness:.002}
     if(supportsPullover(item.type)){
       let contact
@@ -250,6 +256,9 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
   }
   function update(frame,next,dt,diagnostic='',layers=[]){
     cancelFit()
+    if (frames.begin()) {
+      last = null
+    }
     item=next
     const model=identity?.()??frame
     const signature=JSON.stringify(Object.values(item.regions).map(r=>r.fit))
@@ -304,7 +313,10 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
       previewNormals=null
     }
     previewPositions=null
-    if(!moved&&!dirty)return
+    if (!moved && !dirty) {
+      frames.finish()
+      return
+    }
     if(moved){
       if(!last)last=p.slice()
       else last.set(p)
@@ -349,6 +361,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     if(drag)lift(drag.index,drag.target)
     if(pins.size||drag)project(bodyColliders(support,{positions:p})[0].tree,positions,null,nightDesigns[item.type]?.clearance)
     publish()
+    frames.finish()
   }
   function publish(){
     const g=mesh.geometry
@@ -362,6 +375,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     dirty=false
   }
   return {group,update,previewSurface:still?undefined:previewSurface,bakeInput:still?bakeInput:undefined,rest:still,get baked(){return !!applied&&applied===item.drape&&applied.key===settings},dispose:clear,get cloth(){return cloth},get positions(){return positions},
+    reviewFace: frames.review,
     get active(){return dirty},diagnostics:()=>({strain:peak,damage:0}),
     pick(hit){
       if(hit.object!==mesh||!hit.face)return
