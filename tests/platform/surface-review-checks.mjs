@@ -5,6 +5,7 @@ import {poseProjectGeometry} from '../../src/clothing/project-geometry.js'
 import {runSessionCommand} from '../../src/automation/session-work.ts'
 import {surfaceChild} from '../../src/clothing/surface-child.ts'
 import {surfaceHold} from '../../src/clothing/surface-hold.ts'
+import {isCallable} from '../../src/clothing/rigid-seat.ts'
 
 // Run by capture-switch.test.mjs, which already stubs the private tables that outfit.js imports.
 /**
@@ -206,7 +207,32 @@ const follows = async rest => {
   solve()
 }
 
+// Three parts over two regions: the cut groups faces by region, not by authored order.
+const grouped = () => {
+  const parts = ['a', 'b', 'a'].map(region => Object.assign({}, piece, {region})),
+    indices = Uint32Array.from([0, 1, 2, 6, 7, 8, 3, 4, 5]),
+    positions = new Float32Array(27),
+    item = {id: 'cloth', type: 'projectGarment', geometry: {version: 1, parts}, regions: {a: {}, b: {}}},
+    group = new Group(),
+    regions = ['a', 'a', 'a', 'b', 'b', 'b', 'a', 'a', 'a']
+  garmentFrames(() => item).connect(group, null, {positions, indices, regions}, positions)
+  /** @type {unknown} */
+  /** @type {unknown} */
+  const picker = Reflect.get(group.userData, 'faceAt')
+  verify(
+    'a picked face maps back to its authored part',
+    JSON.stringify([0, 1, 2, 3].map(at => isCallable(picker) && Reflect.apply(picker, undefined, [at]))) ===
+      JSON.stringify([
+        {...face, region: 'a'},
+        {...face, region: 'a', part: 2},
+        {...face, region: 'b', part: 1},
+        undefined
+      ])
+  )
+}
+
 const checks = async () => {
+  grouped()
   Object.defineProperty(globalThis, 'document', {configurable: true, value: {querySelector: () => null}})
   solve()
   const rest = drawn('badge')
