@@ -16,6 +16,7 @@ import {element} from './controls.ts'
 import {dressEyes} from './eye.ts'
 import {isScene} from './lighting.ts'
 import {shade} from './shade.ts'
+import {dressSkin} from './skin.ts'
 
 // Colours and powers of the editor's Portrait study rig in src/studio/rig-light.js. Offsets in metres
 // from the lit target, before the rig's turn about the vertical axis.
@@ -127,6 +128,7 @@ class PortraitLook {
   readonly #classic: Classic
   #applied: Applied | undefined
   #restoreEyes: (() => void) | undefined
+  #restoreSkin: (() => void) | undefined
 
   public constructor(renderer: unknown, scene: unknown, camera: unknown, classic: Readonly<Classic>) {
     if (!(renderer instanceof WebGPURenderer) || !isScene(scene) || !(camera instanceof PerspectiveCamera)) {
@@ -165,6 +167,7 @@ class PortraitLook {
     this.#scene.add(...lamps)
     this.#applied = {restoreHair, shading, classic, lamps, pipeline, smoothed}
     // Last, as the eyes read the lamps from the scene. A failure here is undone by `off`.
+    this.#restoreSkin = dressSkin(this.#scene)
     this.#restoreEyes = dressEyes(this.#scene)
   }
 
@@ -178,6 +181,9 @@ class PortraitLook {
     this.#scene.add(...applied.classic)
     this.#restoreEyes?.()
     this.#restoreEyes = undefined
+    // Before the shading is released, which frees what each mesh's own material holds.
+    this.#restoreSkin?.()
+    this.#restoreSkin = undefined
     applied.restoreHair()
     applied.shading.release()
     for (const lamp of applied.lamps) {
