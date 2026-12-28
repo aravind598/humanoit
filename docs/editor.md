@@ -261,3 +261,13 @@ Open **Settings** from the project bar or press <kbd>Ctrl</kbd> + <kbd>,</kbd> (
 - **This computer** holds Companion packages and provider settings. Optional Google and Tripo jobs send selected inputs to those services and can incur charges. Disabling an integration leaves the key stored and does not cancel submitted jobs.
 
 For more, see [voice, portrait hair and solver setup](companion.md#optional-models-and-solvers), [portrait hair usage limits](../public/licenses/SAFE-Hair.txt) and [connecting an MCP assistant](browser-and-mcp.md#try-it-locally).
+
+## Unreal Engine 5.9 bodies
+
+**Open → Import file** reads the body `.dna` file that Unreal Engine 5.9 exports, in the one layout checked so far. Body files are DNA 2.8; a different 2.8 layout is refused. Head files from 5.9 are not supported yet.
+
+- The shape is imported. Skin and everything on it are Humanoit's own.
+- The development server (`npx vite`) takes the pose correction data from Humanoit's template. The web build, including the editor that `npm run dev` starts and the hosted site, does not include that data: it keeps the file's own, which differs by under 0.04 degrees, and the load message says so. Posing in the editor is the same either way: the editor does not pose the body with the file's pose data.
+- Saving keeps the original file. Exporting DNA writes 2.5.
+
+Checked with six stock characters between 158 and 192 cm.
