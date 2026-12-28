@@ -71,4 +71,16 @@ const poseNote = (result: unknown): string | null => {
   return 'Body loaded · pose data is the Unreal 5.9 file’s own, within 0.04° of Humanoit’s'
 }
 
-export {isBodyLayout, layerOf, poseNote}
+/** What the editor applies after loading a 5.9 head, or null for any other result. */
+const loadedFace = (state: unknown, result: unknown): object | null => {
+  if (typeof result !== 'object' || result === null || !('info' in result) || !('name' in result)) {
+    return null
+  }
+  const {info, name} = result
+  if (typeof info !== 'object' || info === null || !('unreal59' in info) || info.unreal59 !== true) {
+    return null
+  }
+  return {state, tab: 'Face', message: `Face loaded · ${String(name)} · expressions use Humanoit’s rig`}
+}
+
+export {isBodyLayout, layerOf, loadedFace, poseNote}

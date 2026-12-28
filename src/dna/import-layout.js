@@ -4,6 +4,7 @@
 import {Reader,requireDNA,directory,fileBytes} from './format.js'
 import {fingerprint} from '../state/source.js'
 import {isBodySolvers} from './unreal59.ts'
+import {isFace} from './unreal59-face.ts'
 
 const definitions={
   combined:['1081e1e0211a56dbd24c086047a516118162ec126c6a9dd10a76875332088bc2','f5acb80b6eb68809f6935065bbe4d7f315a3e6cd0683548a2064a2be89c0e0e0'],
@@ -153,6 +154,7 @@ function bodySpans(mesh,count,uv,topology){
 // the texture converter after checking both the UVs and the polygon layout.
 export async function projectPaintLayout(bytes){
   const {layers}=directory(await fileBytes(bytes))
+  if(await isFace(layers)){return false}
   const r=new Reader(layers.get('geom').payload)
   r.expect(4,'body mesh')
   const mesh=new Reader(r.take(r.u32())),count=54412

@@ -262,12 +262,14 @@ Open **Settings** from the project bar or press <kbd>Ctrl</kbd> + <kbd>,</kbd> (
 
 For more, see [voice, portrait hair and solver setup](companion.md#optional-models-and-solvers), [portrait hair usage limits](../public/licenses/SAFE-Hair.txt) and [connecting an MCP assistant](browser-and-mcp.md#try-it-locally).
 
-## Unreal Engine 5.9 bodies
+## Unreal Engine 5.9 faces and bodies
 
-**Open → Import file** reads the body `.dna` file that Unreal Engine 5.9 exports, in the one layout checked so far. Body files are DNA 2.8; a different 2.8 layout is refused. Head files from 5.9 are not supported yet.
+**Open → Import file** reads the head and body `.dna` files that Unreal Engine 5.9 exports, in the one layout checked so far. Head files are DNA 2.5 and body files 2.8; a different layout is refused. Both the web build and the development server read head files.
 
-- The shape is imported. Skin and everything on it are Humanoit's own.
+- The shape is imported. Skin, hair, brows, lashes, eye colour and makeup are Humanoit's own.
+- Expressions use Humanoit's rig, not the one in the file. On the one head checked, the face surface ended up 0.1 to 0.3 mm away on average and 1.4 mm at most for smile, laugh, surprise, blink, show teeth and concern, computed from the file's joint and skin data with the same control values.
+- A head is moved to the editor's own height, so it sits on any body.
 - The development server (`npx vite`) takes the pose correction data from Humanoit's template. The web build, including the editor that `npm run dev` starts and the hosted site, does not include that data: it keeps the file's own, which differs by under 0.04 degrees, and the load message says so. Posing in the editor is the same either way: the editor does not pose the body with the file's pose data.
 - Saving keeps the original file. Exporting DNA writes 2.5.
 
-Checked with six stock characters between 158 and 192 cm.
+Body support was checked with six stock characters between 158 and 192 cm, head support with one.

@@ -1,7 +1,9 @@
 // Unreal's own file is private, so this runs only where a developer points at one.
 import {rig} from '../../scripts/qa/shape.mjs'
+import {resolveAsset} from '../../services/epic-paths.mjs'
 import {calculate, project} from '../../src/app/models.js'
 import {assembly} from '../../src/dna/archive.js'
+import {exportFaceDNA, importFaceDNA, readArchive} from '../../src/dna/face.js'
 import {directory, equalBytes} from '../../src/dna/format.js'
 import {exportBodyDNA, importBodyDNA} from '../../src/dna/index.js'
 import {layerOf} from '../../src/dna/unreal59-layout.ts'
@@ -56,3 +58,35 @@ const run = async () => {
 }
 
 test('an Unreal 5.9 body imports, exports as 2.5 and re-imports', {skip: unreal === ''}, run).catch(String)
+
+const unrealHead = globalThis.process.env['HUMANOIT_UNREAL59_HEAD'] ?? ''
+
+const runHead = async () => {
+  const {readFile} = globalThis.process.getBuiltinModule('node:fs/promises')
+  /** @type {unknown} */
+  const body = await rig()
+  const options = {headOptions: {bytes: await readFile(resolveAsset('public/head/model-v1.bin'))}}
+  const source = new Uint8Array(await readFile(unrealHead))
+  /** @type {unknown} */
+  const doc = await Reflect.apply(importFaceDNA, null, [body, source, options])
+  if (typeof doc !== 'object' || doc === null || !('head' in doc)) {
+    throw new Error('No head was imported.')
+  }
+  /** @type {unknown} */
+  const bytes = await exportFaceDNA(body, {head: Object.assign({}, doc.head)})
+  const exported = read(bytes)
+  check(exported.version === '2.5', 'The export is DNA 2.5.')
+  /** @type {unknown} */
+  const template = await readArchive()
+  if (typeof template !== 'object' || template === null || !('rbfb' in template)) {
+    throw new Error('Character files are missing.')
+  }
+  check(equalBytes(exported.rbfb, template.rbfb), "The export holds the template's pose data.")
+  await importFaceDNA(body, bytes)
+}
+
+test(
+  'an Unreal 5.9 head imports, exports from the template and re-imports',
+  {skip: unrealHead === ''},
+  runHead
+).catch(String)
