@@ -1,4 +1,5 @@
 import {BoxGeometry} from 'three'
+import {commands} from '../../src/automation/fit-protocol.js'
 import {coverageLines, coverageNotes} from '../../src/conform/scan-coverage.ts'
 import {scanDistance} from '../../src/conform/scan-error.js'
 
@@ -91,3 +92,25 @@ for (const skin of [undefined, {}, {...body, offsets: undefined}]) {
   check(measured(longer, 'combined', skin ?? {}).notes.length === 0, 'Missing skin data shows nothing.')
 }
 check(coverageLines(undefined).length === 0 && coverageLines({coverageNotes: []}).length === 0, 'No notes.')
+
+// The optional reply field: old replies still parse, and it holds one to eight short warnings.
+{
+  const {outputSchema} = commands.humanoit_fit_mesh,
+    reply = {
+      axis: 'y',
+      faceFitted: false,
+      finalRmsMm: 0,
+      fitId: '00000000-0000-4000-8000-000000000000',
+      fittedRmsMm: 0,
+      gaps: {maxMm: 0, over5mm: 0, p95Mm: 0, rmsMm: 0, samples: 3},
+      heightCm: 180,
+      initialRmsMm: 1,
+      units: 'cm'
+    },
+    accepts = (/** @type {readonly string[]} */ coverageWarnings) =>
+      outputSchema.safeParse({...reply, coverageWarnings}).success
+  check(outputSchema.safeParse(reply).success, 'A reply without warnings must still parse.')
+  check(accepts(measured(longer).notes), 'The measured notes must fit the field.')
+  check(!accepts([]) && !accepts(Array.from({length: 9}, () => 'note')), 'Zero or nine warnings fail.')
+  check(!accepts(['x'.repeat(121)]) && !accepts(['']), 'A warning is 1 to 120 characters.')
+}

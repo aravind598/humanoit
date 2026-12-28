@@ -46,13 +46,14 @@ async function fit(ctx,args,store,signal,progress){
   const q=await measureScan(result.reconstructedPositionsCm,target,signal,b.triangles)
   const {coverageNotes}=await import('../conform/scan-coverage.ts')
   check(ctx,item,store,signal)
-  const missed=coverageNotes(b,result,target,q).at(0)
+  const notes=coverageNotes(b,result,target,q),missed=notes.at(0)
   const report=commands.humanoit_fit_mesh.outputSchema.parse({
     fitId:crypto.randomUUID(),axis:target.up,units:mesh.format==='GLB'?'m':({1:'cm',100:'m',0.1:'mm'})[target.unit],
     heightCm:target.cm,faceFitted:!!result.face,
     initialRmsMm:d.initial.rmsMm,fittedRmsMm:d.fit.rmsMm,finalRmsMm:d.reconstructed.rmsMm,
     ...(keypoints&&{keypointCount:d.keypoints,pinRmsMm:d.reconstructed.pinRmsMm}),
     gaps:{rmsMm:q.rms,p95Mm:q.p95,maxMm:q.mm[q.worst],over5mm:q.above5,samples:q.count},
+    ...(notes.length>0&&{coverageWarnings:notes}),
     ...(q.reverseGaps&&{reverseGaps:q.reverseGaps}),preflight:mesh.preflight
   })
   item.fitId=report.fitId

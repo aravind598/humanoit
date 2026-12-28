@@ -194,7 +194,7 @@ For editable bodies search `proportion.` and `contour.`. New fits separate the h
 
 The `digits.left.fingerPlates` and `digits.left.toePlates` switches and their right-side equivalents take 0 or 100. An edit to a disabled plate is rejected unless the same batch enables it. Turning a plate off retains the settings.
 
-For `humanoit_fit_mesh`, see [scan registration](../skills/humanoit-tripo/SKILL.md) for optional inline landmarks, units and the sampled reverse distance. For an isolated portrait use [Face Precision](../skills/humanoit-face/SKILL.md). Its report tracks regional changes in mean and 90th percentile, plus counts within 0.5, 1 and 2 mm on reserved samples.
+For `humanoit_fit_mesh`, see [scan registration](../skills/humanoit-tripo/SKILL.md) for optional inline landmarks, units and the sampled reverse distance. Its optional `coverageWarnings` holds one to eight strings for a combined scan with surface more than 20 mm outside the fitted body, worst first, and is omitted otherwise. Hair, clothing, a stand or inner surfaces can also cause one. For an isolated portrait use [Face Precision](../skills/humanoit-face/SKILL.md). Its report tracks regional changes in mean and 90th percentile, plus counts within 0.5, 1 and 2 mm on reserved samples.
 
 ### Submit a fit for approval
 
