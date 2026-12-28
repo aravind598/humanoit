@@ -1,3 +1,4 @@
+import {sandMovementFilter} from '../head/body-surface.js'
 import {isRigid, reportOverlap, seatSkin} from './rigid-seat.ts'
 import {previewSurfaceMesh} from './preview-geometry.js'
 import {poseProjectGeometry} from './project-geometry.js'
@@ -285,7 +286,13 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
       delta=applied?readDrape(applied):null
       original=applied?new Float32Array(base.length):null
     }
+    // Sand's rest fit already ignores the portrait. Preserve the full
+    // movement comparison for all other layers, including headwear.
+    const relevant=sandMovementFilter(body,item,p)
     for(let i=0;i<p.length;i++){
+      if(relevant!==undefined&&!relevant(i)){
+        continue
+      }
       if(!moved&&last[i]!==p[i])moved=true
       if(same&&ref.positions[i]!==p[i])same=false
       if(moved&&!same)break

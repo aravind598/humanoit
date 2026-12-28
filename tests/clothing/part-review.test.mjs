@@ -196,6 +196,42 @@ const once = async (target, name) => {
   })
 }
 
+// Two identical-looking panels with opposite source face ordering, as in the CLI proposal.
+const panel = (reordered = false, twins = false) => {
+  const points = new Uint8Array(
+    new Float32Array([-0.12, 1.16, 0, 0, 1.16, 0, 0.12, 1.16, 0, -0.12, 1.28, 0, 0, 1.28, 0, 0.12, 1.28, 0])
+      .buffer
+  )
+  const source = [0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4]
+  const indices = new Uint8Array(reordered ? [...source.slice(6), ...source.slice(0, 6)] : source)
+  const body = new Uint8Array([...points, ...indices])
+  return {
+    buffer: globalThis.Buffer.from(
+      writeGlb(
+        {
+          asset: {version: '2.0'},
+          accessors: [
+            {bufferView: 0, componentType: 5126, count: 6, type: 'VEC3'},
+            {bufferView: 1, componentType: 5121, count: indices.length, type: 'SCALAR'}
+          ],
+          bufferViews: [
+            {buffer: 0, byteLength: points.length},
+            {buffer: 0, byteOffset: points.length, byteLength: indices.length}
+          ],
+          buffers: [{byteLength: body.length}],
+          meshes: [{primitives: [{attributes: {POSITION: 0}, indices: 1}]}],
+          nodes: twins ? [{mesh: 0}, {mesh: 0, translation: [0.4, 0, 0]}] : [{mesh: 0}],
+          scene: 0,
+          scenes: [{nodes: twins ? [0, 1] : [0]}]
+        },
+        body
+      )
+    ),
+    mimeType: 'model/gltf-binary',
+    name: 'panel.glb'
+  }
+}
+
 /**
  * @template {Readonly<{close: () => Promise<void>}>} Browser
  * @param {Readonly<{listen: () => Promise<unknown>, close: () => Promise<void>}>} server - Owned preview server.
@@ -488,6 +524,127 @@ const run = async () => {
     await refuse('0 x', /whole number/u)
     await refuse('8', /out of range/u)
 
+    // A source-bound proposal must not become bare numbers on a reordered or other part.
+    {
+      const sourceA = panel()
+      const sourceB = panel(true)
+      const beforeA = globalThis.Buffer.from(sourceA.buffer)
+      const beforeB = globalThis.Buffer.from(sourceB.buffer)
+      const sourceId = async () =>
+        /p[\da-f]{16}-\d+/u.exec(String(await page.locator('output').first().textContent()))?.[0] ?? ''
+      const load = async (reordered = false, twins = false) => {
+        await page
+          .getByLabel('Local GLB')
+          .setInputFiles(twins ? panel(false, true) : reordered ? sourceB : sourceA)
+        await page.getByText(twins ? /^2 parts/u : /^1 part/u).waitFor()
+        await list.selectOption(first)
+      }
+      /** @param {string} text */
+      const manual = async text => {
+        await faces.fill(text)
+        await check.click()
+        await says(/^Checked: 2 faces selected, 2 left, 2 shared/u)
+        const picture = await canvas.screenshot()
+        return picture
+      }
+      await load()
+      const idA = await sourceId()
+      verify('proposal source has an ID', idA.length > 0)
+      const expected = await manual('2, 3')
+      const original = `${JSON.stringify({faces: [2, 3], id: idA}, null, 2)}\n`
+      await load(true)
+      verify('reordered source has a different ID', (await sourceId()) !== idA)
+      verify(
+        'same-looking source begins with no checked claim',
+        (await faces.inputValue()) === '' && (await link.isHidden())
+      )
+      verify('copying bare face numbers changes sides', !expected.equals(await manual('2, 3')))
+      verify('opposite face order restores same side', expected.equals(await manual('0, 1')))
+
+      const proposal = page.getByLabel('Open proposed mask')
+      verify('the preview accepts the original proposal file', (await proposal.count()) === 1)
+      /** @param {string} text */
+      const upload = async text => {
+        await proposal.setInputFiles({
+          buffer: globalThis.Buffer.from(text),
+          mimeType: 'application/json',
+          name: 'proposal.faces.json'
+        })
+      }
+      /** @param {string} text @param {Readonly<RegExp>} reason */
+      const refuseProposal = async (text, reason) => {
+        const before = await canvas.screenshot()
+        const priorFaces = await faces.inputValue()
+        const savedHref = page.locator('a[download]')
+        const priorLink = await savedHref.getAttribute('href')
+        const priorVisible = await link.isVisible()
+        await upload(text)
+        await says(reason)
+        verify('refused proposal preserves the current numbers', (await faces.inputValue()) === priorFaces)
+        verify('refused proposal preserves prior paint', before.equals(await canvas.screenshot()))
+        verify(
+          'refused proposal does not replace the save link',
+          priorLink === (await savedHref.getAttribute('href'))
+        )
+        verify(
+          'refused proposal does not change save availability',
+          priorVisible === (await link.isVisible())
+        )
+      }
+      await refuseProposal(original, /stale/iu)
+      await load(true)
+      await refuseProposal(original, /stale/iu)
+      verify('stale import on a fresh file creates no save link', await link.isHidden())
+
+      await load()
+      await upload(original)
+      await says(/^Checked: 2 faces selected, 2 left, 2 shared/u)
+      verify('original proposal paints the correct faces', expected.equals(await canvas.screenshot()))
+      verify('proposal restores face numbers', (await faces.inputValue()) === '2, 3')
+      const savedProposal = page.waitForEvent('download')
+      await link.click()
+      const downloaded = await savedProposal
+      const originalStream = await downloaded.createReadStream()
+      verify(
+        'save preserves the original proposal bytes',
+        String(globalThis.Buffer.concat(await originalStream.toArray())) === original
+      )
+      await refuseProposal(`{"faces":[2,3],"id":"${idA}","id":"${idA}"}`, /Ambiguous mask/u)
+      await refuseProposal(JSON.stringify({faces: [], id: idA}), /each side/u)
+      await refuseProposal(JSON.stringify({faces: [2, 3], id: 'p0000000000000000-99'}), /stale/iu)
+      await refuseProposal('{', /Select a part/u)
+      await refuseProposal(' '.repeat(2_000_001), /up to 2 MB/u)
+      await faces.fill('0')
+      verify('editing an imported mask revokes its save link', await link.isHidden())
+
+      await load(false, true)
+      const siblingProposal = JSON.stringify({faces: [2, 3], id: await sourceId()})
+      await list.selectOption(second)
+      await refuseProposal(siblingProposal, /stale/iu)
+      verify('another primitive cannot gain a save link', await link.isHidden())
+
+      await load()
+      const gate = new globalThis.EventTarget()
+      const held = once(gate, 'release')
+      await page.route('**/mask', async (/** @type {Readonly<Pick<Route, 'fetch' | 'fulfill'>>} */ route) => {
+        const response = await route.fetch()
+        verify('held proposal is valid', response.status() === 200)
+        gate.dispatchEvent(new globalThis.Event('ready'))
+        await held
+        await route.fulfill({response}).catch(() => false)
+      })
+      const ready = once(gate, 'ready')
+      await upload(original)
+      await ready
+      await load(true)
+      gate.dispatchEvent(new globalThis.Event('release'))
+      await page.unrouteAll({behavior: 'wait'})
+      verify('late proposal cannot select faces on a new source', (await faces.inputValue()) === '')
+      verify('late proposal cannot create a save link', await link.isHidden())
+      verify('source A unchanged', sourceA.buffer.equals(beforeA))
+      verify('source B unchanged', sourceB.buffer.equals(beforeB))
+      await open('first')
+    }
     // Hold a good reply, change something, then let it through.
     /** @type {(label: string, change: () => Promise<void>) => Promise<void>} */
     const race = async (label, change) => {

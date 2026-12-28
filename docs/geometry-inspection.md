@@ -66,6 +66,8 @@ To split a fused part, select it, turn on **Pick faces** and tap triangles. A se
 
 Close-up picking follows the visible surface, not the geometry clipped by the camera. If no surface is visible under the pointer, the prior part or face selection stays unchanged.
 
+To review a proposed mask from the part packet command, select its original part and choose **Open proposed mask** (the complete local JSON file, up to 2 MB). The preview checks the original ID and face list against the exact GLB before painting or offering the original file to save. An invalid or stale proposal leaves the current selection and any previous checked mask intact. Editing faces starts a new selection that must be checked again.
+
 ## Measure and compare
 
 Select a mesh ID from the inventory. Apart from `animation`, both entry points accept the same query.

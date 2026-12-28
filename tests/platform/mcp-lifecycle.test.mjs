@@ -6,11 +6,10 @@ import {commands} from '../../src/automation/protocol.js'
 import {destructiveTools} from '../../src/automation/tool-hints.js'
 import test from 'node:test'
 
-/** @typedef {Readonly<{module: string, source: string}>} Fault */
+/** @typedef {'server' | 'transport' | 'pipe' | 'none'} Fault */
 /** @typedef {Readonly<Record<string, unknown>>} Params */
 /**
  * @typedef {Readonly<{
- *   breakPipe: boolean,
  *   connect: boolean,
  *   debug: string,
  *   fault: Fault,
@@ -31,36 +30,8 @@ const answered = 2,
   exitMs = 10_000,
   failedReport = 'report=1 listeners=restored\n',
   guidance = 'Cannot start Humanoit MCP. Check the editor origin and bundled files.\n',
-  /**
-   * Preload for node --import. It reports the exit code and whether the uncaughtException listeners were
-   * restored as one stderr line. It can replace one SDK module, and it can make every stdout write emit an
-   * 'error' carrying the marker, immediately and again on the next turn, as a client that closed the pipe would.
-   * @type {(fault: Fault, breakPipe: boolean) => string}
-   */
-  hook = (fault, breakPipe) => `import {registerHooks} from 'node:module'
-import {writeSync} from 'node:fs'
-const before = process.listenerCount('uncaughtException')
-process.on('exit', code => writeSync(2, 'report=' + code + ' listeners=' + (process.listenerCount('uncaughtException') === before ? 'restored' : 'changed') + '\\n'))
-registerHooks({load: (url, ctx, next) => url.endsWith(${JSON.stringify(fault.module)})
-  ? {format: 'module', shortCircuit: true, source: ${JSON.stringify(fault.source)}} : next(url, ctx)})
-if (${JSON.stringify(breakPipe)}) {
-  const failure = new Error('SYNTHETIC_MARKER')
-  process.stdout.write = () => {
-    process.stdout.emit('error', failure)
-    setImmediate(() => process.stdout.emit('error', failure))
-    return false
-  }
-}`,
   marker = 'SYNTHETIC_MARKER',
-  noFault = {module: '/none', source: ''},
   origin = 'http://127.0.0.1:6196',
-  /** @type {(fault: Fault, breakPipe: boolean) => string[]} */
-  pipeArgs = (fault, breakPipe) => [
-    '--import',
-    `data:text/javascript,${encodeURIComponent(hook(fault, breakPipe))}`,
-    'mcp/server.mjs',
-    origin
-  ],
   // A fixed path that does not exist. The server only reads a profile unless a pairing completes, and no input here pairs.
   profile = '/humanoit-test-profile-that-does-not-exist',
   /** @type {(debug: string) => Readonly<Record<string, string>>} */
@@ -81,7 +52,12 @@ if (${JSON.stringify(breakPipe)}) {
    */
   runServer = async options => {
     const channel = new StdioClientTransport({
-        args: pipeArgs(options.fault, options.breakPipe),
+        args: [
+          '--import',
+          `./tests/platform/mcp-lifecycle-hook.mjs?fault=${options.fault}`,
+          'mcp/server.mjs',
+          origin
+        ],
         command: 'node',
         env: profileEnv(options.debug),
         stderr: 'pipe'
@@ -129,20 +105,8 @@ if (${JSON.stringify(breakPipe)}) {
   },
   /** @type {readonly Readonly<{fault: Fault, name: string}>[]} */
   sdkFaults = [
-    {
-      fault: {
-        module: '/server/index.js',
-        source: `export class Server {constructor() {throw new Error('${marker}')}}`
-      },
-      name: 'SDK construction'
-    },
-    {
-      fault: {
-        module: '/server/stdio.js',
-        source: `export class StdioServerTransport {start() {return Promise.reject(new Error('${marker}'))}}`
-      },
-      name: 'transport start'
-    }
+    {fault: 'server', name: 'SDK construction'},
+    {fault: 'transport', name: 'transport start'}
   ],
   // Caller-controlled text carries the marker; the last request has an ill-typed name instead.
   // Raw malformed JSON cannot be sent through the transport.
@@ -159,7 +123,6 @@ await Promise.all([
   ...sdkFaults.map(async ({fault, name}) => {
     await test(`${name} failure prints only the guidance line`, {timeout: deadlineMs}, async () => {
       const result = await runServer({
-        breakPipe: false,
         connect: false,
         debug: '0',
         fault,
@@ -173,10 +136,9 @@ await Promise.all([
     {timeout: deadlineMs},
     async () => {
       const result = await runServer({
-        breakPipe: true,
         connect: false,
         debug: '0',
-        fault: noFault,
+        fault: 'pipe',
         requests: []
       })
       assert.equal(result.stderr, failedReport)
@@ -187,10 +149,9 @@ await Promise.all([
     {timeout: deadlineMs},
     async () => {
       const result = await runServer({
-        breakPipe: false,
         connect: true,
         debug: '0',
-        fault: noFault,
+        fault: 'none',
         requests: []
       })
       assert.equal(result.stderr, cleanReport)
@@ -202,10 +163,9 @@ await Promise.all([
       {timeout: deadlineMs},
       async () => {
         const result = await runServer({
-            breakPipe: false,
             connect: true,
             debug,
-            fault: noFault,
+            fault: 'none',
             requests: trapRequests
           }),
           {outcomes} = result

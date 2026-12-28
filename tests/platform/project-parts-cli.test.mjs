@@ -2,6 +2,7 @@ import {mkdir, mkdtemp, readFile, rm, stat, symlink, truncate, writeFile} from '
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import {inspectGLB} from '../../scripts/inspect-glb.mjs'
+import {review} from '../../scripts/fit/part-review.config.ts'
 import {linearPng} from '../../src/platform/linear-png.js'
 import {normalizeWardrobe} from '../../src/clothing/wardrobe.js'
 import os from 'node:os'
@@ -615,6 +616,132 @@ try {
     )
   }
 
+  // A neighboring untextured square may share storage, but not the addressed texture binding.
+  {
+    const id = 'node:0/primitive:0',
+      clamp = 33_071,
+      mirrorRepeat = 33_648,
+      positions = new Uint8Array(
+        new Float32Array(list('0 0 0 0.5 0 0 0.5 0.5 0 0 0.5 0 1 0 0 1.5 0 0 1.5 0.5 0 1 0.5 0')).buffer
+      ),
+      unit = list('0 0 1 0 1 1 0 1'),
+      safe = list('0.25 0.25 0.75 0.25 0.75 0.75 0.25 0.75'),
+      image = linearPng(new Uint8Array(8 * 4 * 3).fill(127), 8, 4, 3),
+      /** @type {(layout: Readonly<{shared: boolean, edge?: boolean, shifted?: boolean, invalidNeighbor?: boolean}>) => Uint8Array} */
+      squares = ({shared, edge = false, shifted = false, invalidNeighbor = false}) => {
+        const uv = new Uint8Array(
+            new Float32Array([
+              ...(edge ? unit : safe),
+              ...(invalidNeighbor ? [Number.NaN, ...unit.slice(1)] : unit)
+            ]).buffer
+          ),
+          faces = new Uint8Array(list(shared ? '0 1 2 0 2 3 4 5 6 4 6 7' : '0 1 2 0 2 3 0 1 2 0 2 3')),
+          stream = new Uint8Array([...positions, ...uv, ...faces, ...image]),
+          count = shared ? 8 : 4,
+          transform = shifted ? {extensions: {KHR_texture_transform: {offset: [0, 0.25]}}} : {}
+        return writeGlb(
+          {
+            accessors: [
+              {bufferView: 0, componentType: 5126, count, type: 'VEC3'},
+              {bufferView: 1, componentType: 5126, count, type: 'VEC2'},
+              {bufferView: 2, componentType: 5121, count: 6, type: 'SCALAR'},
+              {bufferView: 2, byteOffset: 6, componentType: 5121, count: 6, type: 'SCALAR'},
+              ...(shared
+                ? []
+                : [
+                    {
+                      bufferView: 0,
+                      byteOffset: positions.length / 2,
+                      componentType: 5126,
+                      count: 4,
+                      type: 'VEC3'
+                    },
+                    {bufferView: 1, byteOffset: uv.length / 2, componentType: 5126, count: 4, type: 'VEC2'}
+                  ])
+            ],
+            asset: {version: '2.0'},
+            bufferViews: [
+              {buffer: 0, byteLength: positions.length},
+              {buffer: 0, byteLength: uv.length, byteOffset: positions.length},
+              {buffer: 0, byteLength: faces.length, byteOffset: positions.length + uv.length},
+              {buffer: 0, byteLength: image.length, byteOffset: positions.length + uv.length + faces.length}
+            ],
+            buffers: [{byteLength: stream.length}],
+            extensionsUsed: shifted ? ['KHR_texture_transform'] : [],
+            images: [{bufferView: 3, mimeType: 'image/png'}],
+            materials: [{pbrMetallicRoughness: {baseColorTexture: {index: 0, ...transform}}}],
+            meshes: [
+              {
+                primitives: [
+                  {attributes: {POSITION: 0, TEXCOORD_0: 1}, indices: 2, material: 0},
+                  {attributes: {POSITION: shared ? 0 : 4, TEXCOORD_0: shared ? 1 : 5}, indices: 3}
+                ]
+              }
+            ],
+            nodes: [{mesh: 0}],
+            samplers: [{wrapS: clamp, wrapT: shifted ? mirrorRepeat : clamp}],
+            scene: 0,
+            scenes: [{nodes: [0]}],
+            textures: [{sampler: 0, source: 0}]
+          },
+          stream
+        )
+      },
+      /** @type {(name: string, bytes: Readonly<Iterable<number>>, refusal?: Readonly<RegExp>) => Promise<void>} */
+      checkWrap = async (name, bytes, refusal) => {
+        const source = `${scratch}/wrap-${name}.glb`,
+          output = `${scratch}/wrap-${name}.garment.json`,
+          partId = String(/p[\da-f]{16}-\d+/u.exec(JSON.stringify(inspectGLB(bytes, {id})))),
+          mask = JSON.stringify({id: partId, faces: [0]}),
+          request = new Uint8Array([
+            ...bytes,
+            ...new globalThis.TextEncoder().encode(JSON.stringify({id, mask}))
+          ]),
+          words = [source, id, partId, 'head', 'Panel', output]
+        assert.match(partId, /^p[\da-f]{16}-\d+$/u)
+        await writeFile(source, new Uint8Array(bytes))
+        const {status, stderr} = run(words)
+        if (refusal === undefined) {
+          assert.doesNotThrow(
+            () => {
+              assert.equal(review(request), JSON.stringify({rest: 1, selected: 1, sharedVertices: 2}))
+            },
+            `CLI status ${String(status)}: ${stderr}`
+          )
+          assert.equal(status, 0, stderr)
+          const packet = await readFile(output, 'utf8')
+          assert.partialDeepStrictEqual(reopen(JSON.parse(packet)).items[0], {
+            geometry: {
+              parts: [
+                {
+                  indices: list('0 1 2 0 2 3'),
+                  region: partId,
+                  uv: list('250 750 750 750 750 250 250 250'),
+                  positions: list('0 0 0 500 0 0 500 500 0 0 500 0')
+                }
+              ]
+            }
+          })
+          assert.equal(run(words).status, 1, 'create-only output')
+          assert.equal(await readFile(output, 'utf8'), packet)
+        } else {
+          assert.equal(status, 1)
+          assert.match(stderr, refusal)
+          assert.throws(() => review(request), refusal)
+          await assert.rejects(readFile(output), {code: 'ENOENT'})
+        }
+        assert.deepEqual(new Uint8Array(await readFile(source)), bytes, 'source unchanged')
+      }
+    await checkWrap('separate', squares({shared: false}))
+    await checkWrap('shared', squares({shared: true}))
+    await checkWrap('real-edge', squares({shared: true, edge: true}), /image edge/u)
+    await checkWrap('transformed-edge', squares({shared: true, shifted: true}), /image edge/u)
+    await checkWrap(
+      'invalid-unused',
+      squares({shared: true, invalidNeighbor: true}),
+      /Non-finite coordinates/u
+    )
+  }
   // An oversized texture is refused, or shrunk on request with a report. Its UVs reach the same colors.
   {
     const side = 512,

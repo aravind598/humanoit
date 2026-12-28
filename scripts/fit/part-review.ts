@@ -16,6 +16,7 @@ import {
   WebGLRenderer
 } from 'three'
 import {explodeOffsets, fitDistance, frameAll} from './part-layout.ts'
+import {budget} from './part-budget.ts'
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js'
 import {glbScene} from '../../src/conform/geometry.js'
 import {referencedVertices} from '../../src/conform/vertex-use.js'
@@ -71,7 +72,12 @@ const clickSlop = 5,
   // A reply with neither a reason nor all three counts is no success.
   checked = z.union([
     z.object({error: z.string()}),
-    z.object({rest: z.number(), selected: z.number(), sharedVertices: z.number()})
+    z.object({
+      rest: z.number(),
+      selected: z.number(),
+      sharedVertices: z.number(),
+      faces: z.array(z.int().nonnegative()).optional()
+    })
   ]),
   need = <Item extends Element>(selector: string, kind: abstract new () => Item): Item => {
     const found = globalThis.document.querySelector(selector)
@@ -122,6 +128,24 @@ const clickSlop = 5,
     return geometry
   }
 
+/** Read bounded UTF-8 without normalizing away bytes that the packet validator would reject. */
+async function readProposal(
+  proposal: Readonly<Pick<Blob, 'size' | 'arrayBuffer'>>,
+  signal: Readonly<AbortSignal>
+): Promise<Readonly<{mask: string; original: ArrayBuffer}> | null> {
+  if (proposal.size > budget.maskBytes) {
+    throw new Error('Use a mask up to 2 MB. The file was not read.')
+  }
+  const original = await proposal.arrayBuffer()
+  if (signal.aborted) {
+    return null
+  }
+  if (original.byteLength > budget.maskBytes) {
+    throw new Error('Use a mask up to 2 MB.')
+  }
+  const mask = new globalThis.TextDecoder('utf8', {fatal: true, ignoreBOM: true}).decode(original)
+  return {mask, original}
+}
 /** One page holds at most one open source. It never writes a file or changes the source bytes. */
 class PartReview {
   readonly #canvas = need('canvas', globalThis.HTMLCanvasElement)
@@ -131,6 +155,7 @@ class PartReview {
   readonly #actions = need('fieldset', globalThis.HTMLFieldSetElement)
   readonly #pickFaces = need('#pick', globalThis.HTMLInputElement)
   readonly #faces = need('textarea', globalThis.HTMLTextAreaElement)
+  readonly #proposal = need('#proposal', globalThis.HTMLInputElement)
   readonly #mask = need('#mask', globalThis.HTMLOutputElement)
   readonly #save = need('a', globalThis.HTMLAnchorElement)
   readonly #painted = new Mesh(
@@ -171,6 +196,13 @@ class PartReview {
     // Orbiting always turns around the framed centre, so the clip planes in #draw stay exact.
     this.#controls.enablePan = false
     this.#controls.listenToKeyEvents(this.#canvas)
+    this.#proposal.addEventListener('change', () => {
+      const file = this.#proposal.files?.item(0)
+      this.#proposal.value = ''
+      if (file) {
+        this.#check(file)
+      }
+    })
   }
 
   public start(): void {
@@ -404,12 +436,16 @@ class PartReview {
     this.#draw()
   }
 
-  #check(): void {
-    this.#paint()
+  #check(proposal?: Readonly<Pick<Blob, 'size' | 'arrayBuffer'>>): void {
+    if (proposal === undefined) {
+      this.#paint()
+    } else {
+      this.#checking.abort()
+    }
     this.#checking = new globalThis.AbortController()
     const {signal} = this.#checking
     this.#mask.value = 'Checking…'
-    this.#review(signal).catch((error: unknown) => {
+    this.#review(signal, proposal).catch((error: unknown) => {
       if (!signal.aborted) {
         // The browser refuses to send a file that changed on disk, with a TypeError.
         this.#mask.value =
@@ -421,17 +457,32 @@ class PartReview {
   }
 
   // The server reads the file again and applies the rules of the packet command to it.
-  async #review(signal: Readonly<AbortSignal>): Promise<void> {
-    const faces = this.#numbers()
-    if (typeof faces === 'string') {
-      this.#mask.value = faces
-      return
-    }
+  async #review(
+    signal: Readonly<AbortSignal>,
+    proposal?: Readonly<Pick<Blob, 'size' | 'arrayBuffer'>>
+  ): Promise<void> {
     const id = this.#list.value,
-      partId = this.#parts.get(id)?.partId ?? '',
-      mask = JSON.stringify({faces, id: partId}),
-      response = await globalThis.fetch('/mask', {
-        body: new globalThis.Blob([this.#file.files?.item(0) ?? '', JSON.stringify({id, mask})]),
+      partId = this.#parts.get(id)?.partId ?? ''
+    let mask: string, original: ArrayBuffer | undefined
+    if (proposal === undefined) {
+      const faces = this.#numbers()
+      if (typeof faces === 'string') {
+        this.#mask.value = faces
+        return
+      }
+      mask = JSON.stringify({faces, id: partId})
+    } else {
+      const read = await readProposal(proposal, signal)
+      if (read === null || signal.aborted) {
+        return
+      }
+      ;({mask, original} = read)
+    }
+    const response = await globalThis.fetch('/mask', {
+        body: new globalThis.Blob([
+          this.#file.files?.item(0) ?? '',
+          JSON.stringify({id, mask, ...(proposal !== undefined && {proposal: true})})
+        ]),
         headers: {'Content-Type': 'model/gltf-binary'},
         method: 'POST',
         signal
@@ -443,13 +494,24 @@ class PartReview {
     if ('error' in result) {
       throw new Error(result.error)
     }
+    if (proposal !== undefined) {
+      this.#applyProposal(result.faces)
+    }
     const {rest, selected, sharedVertices} = result
-    this.#save.href = globalThis.URL.createObjectURL(new globalThis.Blob([mask]))
+    this.#save.href = globalThis.URL.createObjectURL(new globalThis.Blob([original ?? mask]))
     this.#save.download = `${partId}.faces.json`
     this.#save.hidden = false
     this.#mask.value = `Checked: ${String(selected)} faces selected, ${String(rest)} left, ${String(sharedVertices)} shared vertices. Look at both sides, then save.`
   }
 
+  // Commit only a successful, still-current review. Refused imports never replace an active selection.
+  #applyProposal(faces: readonly number[] | undefined): void {
+    if (faces === undefined) {
+      throw new Error('The proposal could not be checked.')
+    }
+    this.#faces.value = faces.join(', ')
+    this.#paint()
+  }
   #pick({clientX, clientY}: Pointer): void {
     const {height, left, top, width} = this.#canvas.getBoundingClientRect(),
       ray = new Raycaster()

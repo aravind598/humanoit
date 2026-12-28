@@ -1,0 +1,13 @@
+{
+  "name": "humanoit-desktop",
+  "private": true,
+  "type": "module",
+  "main": "main.ts",
+  "scripts": {
+    "setup": "npm ci && install-electron && electron . --prepare",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "45.8.2"
+  }
+}
