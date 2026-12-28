@@ -811,6 +811,8 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   assert.ok(Math.abs(lamp.position.distanceTo(target) - Math.hypot(2.45, 3.2, 3.25)) < 1e-9)
   const reach = lamp.shadow.camera.right
   assert.ok(reach > 0.6 && reach < 0.7)
+  // The penumbra stays 4 mm however tight the framing.
+  assert.ok(Math.abs((lamp.shadow.radius * reach * 2) / lamp.shadow.mapSize.x - 0.004) < 1e-9)
   look.present(false, record('move'))
   look.draw(1024)
   assert.deepEqual([calls, sizes, drawn], [[], [1024], 1])
