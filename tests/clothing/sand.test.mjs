@@ -12,6 +12,8 @@ import {garmentPreview} from '../../src/clothing/tailored.js'
 import {Group,Mesh,BoxGeometry} from 'three'
 import {bodyColliders} from '../../src/clothing/cloth-contact.js'
 import {waistHeight} from '../../src/clothing/pattern-fit.js'
+import {cutPanels} from '../../src/clothing/stretch-fit.js'
+import {z} from 'zod'
 import {normalizeWardrobe,packWardrobe,resetRegion} from '../../src/clothing/wardrobe.js'
 
 test('new Petite projects start dressed, while saved projects retain their chosen layers',()=>{
@@ -104,6 +106,40 @@ test('stretch preview keeps the fitted buffers intact and only publishes the lat
   }
 })
 
+/** @typedef {Readonly<{encloses: (x: number, y: number, z: number) => boolean, closest: (x: number, y: number, z: number, limit: number, exclude: null) => boolean, dx: number, dy: number, dz: number}>} Skin */
+const skinList=z.array(z.object({tree:z.custom()}).readonly()).readonly()
+const wearer=z.object({wardrobe:z.object({items:z.array(z.looseObject({type:z.string()}).readonly()).readonly()}).readonly()}).readonly()
+const cloth=z.object({positions:z.instanceof(Float32Array)}).readonly()
+
+// How deep the two front quarters, vertex blocks 0 and 2 of 57 by 57 points, sit in the body around the fork.
+/** @type {(tree: Skin, points: Readonly<ArrayLike<number>>) => number} */
+const deepestFront=(tree,points)=>{
+  let deepest=0
+  for(const panel of [0,2]){
+    for(let j=30;j<=46;j++){
+      for(let i=0;i<=20;i++){
+        const at=3*((panel*57+j)*57+i)
+        const x=points[at]??0,y=points[at+1]??0,z=points[at+2]??0
+        if(tree.encloses(x,y,z)&&tree.closest(x,y,z,.056,null)){deepest=Math.max(deepest,Math.hypot(tree.dx,tree.dy,tree.dz))}
+      }
+    }
+  }
+  return deepest
+}
+
+// The default shorts' cloth depth on a body with a fuller crotch than the preset.
+/** @type {(body: unknown) => number} */
+const crotchDepth=body=>{
+  /** @type {unknown} */
+  const state=stateFor('asian','epic')
+  /** @type {unknown} */
+  const frame=calculate(body,{...stateFor('asian','epic'),pose:'asianFitted',targets:{6:52}})
+  const item=wearer.parse(state).wardrobe.items.find(entry=>entry.type==='sandShorts')
+  const {positions}=cloth.parse(cutPanels(body,frame,item))
+  const [skin]=skinList.parse(bodyColliders(body,frame))
+  return deepestFront(/** @type {Skin} */(skin?.tree),positions)
+}
+
 test('Sand panels keep finite relief, a close rear fit and the same topology when posed',async()=>{
   const body=await rig(),s=stateFor('asian','epic'),frame=calculate(body,s)
   const tree=bodyColliders(body,frame)[0].tree
@@ -140,5 +176,6 @@ test('Sand panels keep finite relief, a close rear fit and the same topology whe
       assert.ok(piece.positions.some((x,i)=>Math.abs(x-original[i])>.001))
     }
   }
+  assert.ok(crotchDepth(body)<.01,'the front stays out of a fuller fitted crotch')
   for(const {piece} of pieces)piece.dispose()
 })

@@ -1,7 +1,7 @@
 import {isFields} from './rigid-seat.ts'
 import {meshComparison, sameComparison} from './mesh-snapshot.js'
 import {z} from 'zod'
-import {BufferAttribute, BufferGeometry, Matrix4, Mesh, Quaternion, Vector3} from 'three'
+import {BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3} from 'three'
 
 type Points = Readonly<ArrayLike<number>>
 type Corners = readonly [number, number, number]
@@ -211,7 +211,6 @@ function reviewFace(read: () => Live | undefined, request: unknown, resolve: Out
     return refuse('The rest triangle has no stable frame.')
   }
   const inverse = rest.clone().invert()
-  let previous = new Quaternion().setFromRotationMatrix(rest)
   const sample = (): Motion => {
     const live = read()
     if (
@@ -227,12 +226,6 @@ function reviewFace(read: () => Live | undefined, request: unknown, resolve: Out
     if (!next) {
       return refuse('The moving triangle has no stable frame.')
     }
-    // Allow for roundoff at a quarter turn. An invalid sample never advances the reference.
-    const rotation = new Quaternion().setFromRotationMatrix(next)
-    if (previous.angleTo(rotation) >= Math.PI / 2 - 1e-12) {
-      return refuse('The face turned too far between samples.')
-    }
-    previous = rotation
     return {kind: 'ready', transform: next.multiply(inverse)}
   }
   const first = sample()
@@ -244,9 +237,8 @@ function reviewFace(read: () => Live | undefined, request: unknown, resolve: Out
  * zero-based part and triangle, and three ordered part-local vertex indices. The resolver
  * must read the current wardrobe on every sample. Rebuilds invalidate the old reader.
  *
- * Sample after the garment update, in sequence. The matrix maps rest points to posed
- * points in the same model space (metres). A jump of at least a quarter turn from
- * rest or the last valid frame is unavailable. No posed points are written here.
+ * Sample after the garment update. The matrix maps rest points to posed points (model-space
+ * metres) at any turn; only a degenerate triangle refuses. No posed points are written here.
  * @param {() => unknown} itemOf - Retrieves the current normalized layer from the solver.
  * @returns {Reader} The cut connection and read-only face review operations.
  */
