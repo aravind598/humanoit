@@ -2,6 +2,7 @@ import {checkWardrobeSize, wardrobeBudget} from './wardrobe-size.js'
 import {meshComparison, sameComparison} from './mesh-snapshot.js'
 import {normalizeWardrobe, selectedGarment, setBaseCoverage} from './wardrobe.js'
 import {checkRigidObject} from './project-geometry.js'
+import {hasSurfaceAttachment, requireUnlinked} from './surface-attachment.ts'
 
 // The wardrobe reader owns the packet format. These fields are used only after native validation.
 interface Layer {
@@ -116,6 +117,16 @@ const rigidChecked = <Item extends View<ProjectMesh>>(item: Item): Item => {
   return item
 }
 
+const requireReplaceable = (wardrobe: unknown, id: string): void => {
+  try {
+    requireUnlinked(wardrobe, id)
+  } catch (error) {
+    throw new PartReplacementError('Unbind the surface attachment before replacing this mesh.', {
+      cause: error
+    })
+  }
+}
+
 /**
  * The slot swap rules, shared by the native chooser and the MCP upload.
  * @param {unknown} target - Worn layer. It is not changed.
@@ -125,6 +136,9 @@ const rigidChecked = <Item extends View<ProjectMesh>>(item: Item): Item => {
 const replacementLayer = (target: unknown, incoming: unknown): Layer => {
   if (!isMesh(target) || !isMesh(incoming)) {
     throw new PartReplacementError('Choose a worn project mesh and one saved project mesh.')
+  }
+  if (hasSurfaceAttachment(target) || hasSurfaceAttachment(incoming)) {
+    throw new PartReplacementError('Unbind the surface attachment before replacing this mesh.')
   }
   rigidChecked(incoming)
   if (incoming.type !== target.type || incoming.geometry.anchor !== target.geometry.anchor) {
@@ -139,9 +153,6 @@ const replacementLayer = (target: unknown, incoming: unknown): Layer => {
   Object.assign(incoming, {id: target.id, name: target.name, visible: target.visible})
   return rigidChecked(incoming)
 }
-
-const replacementFor = async (target: View<ProjectMesh>, file: Packet): Promise<Layer> =>
-  replacementLayer(target, await readMesh(file))
 
 const selection = (wardrobe: View<Wardrobe>): View<Layer> | undefined => {
   const selected: unknown = selectedGarment(wardrobe)
@@ -160,10 +171,13 @@ const startReplacement = (wardrobe: View<Wardrobe>): PrepareReplacement => {
   if (!projectMesh(target) || wardrobe.selected !== target.id) {
     throw new PartReplacementError('Select a worn project mesh first.')
   }
+  requireReplaceable(wardrobe, target.id)
   const slot = {wardrobe: {items: [target]}}
   const before = meshComparison(slot)
   return async (file, commit) => {
-    const next = await replacementFor(target, file)
+    requireReplaceable(wardrobe, target.id)
+    const incoming = await readMesh(file)
+    requireReplaceable(wardrobe, target.id)
     if (
       wardrobe.selected !== target.id ||
       selectedGarment(wardrobe) !== target ||
@@ -174,7 +188,8 @@ const startReplacement = (wardrobe: View<Wardrobe>): PrepareReplacement => {
       )
     }
     // Use the latest stack order and sibling edits. Packing counts shared texture maps only once.
-    const items = [...wardrobe.items]
+    const next = replacementLayer(target, incoming),
+      items = [...wardrobe.items]
     items[items.indexOf(target)] = next
     const proposal = {items, selected: target.id, version: wardrobe.version}
     checkWardrobeSize(proposal)
@@ -275,4 +290,4 @@ const importAction = (ctx: unknown, readFile: Picker): Action | false => {
 }
 
 export type {Wardrobe}
-export {PartReplacementError, importAction, readMesh, replacementLayer, startReplacement}
+export {PartReplacementError, importAction, readMesh, replacementLayer, requireReplaceable, startReplacement}

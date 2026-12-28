@@ -1,5 +1,7 @@
 import {BufferGeometry, Group, Mesh, Vector3} from 'three'
 import OutfitMesh from '../../src/automation/outfit-mesh.ts'
+import {importAction} from '../../src/clothing/project-parts.ts'
+import {wearOutfit} from '../../src/clothing/outfits.js'
 import assert from 'node:assert/strict'
 import {commands as imports} from '../../src/automation/garment-import-protocol.js'
 import {normalizeWardrobe} from '../../src/clothing/wardrobe.js'
@@ -499,4 +501,139 @@ await test('hidden cached geometry cannot resolve until its worn layer and live 
       '',
     /hidden/u
   )
+})
+
+// Construct the future live relationship without enabling the still-disabled wardrobe reader.
+/** @param {Scene} scene - Existing normalized synthetic editor. */
+const attach = scene => {
+  Object.assign(new OutfitMesh(scene.editor).worn(worn.id), {surfaceAttachment: {owner: sleeve.id}})
+}
+
+await test('replacement refuses a bound child and parent at upload input, final staging and restore', () => {
+  const scene = session()
+  const child = new OutfitMesh(scene.editor).worn(worn.id)
+  attach(scene)
+  Object.assign(scene.editor, {edit: () => assert.fail('A refused replacement must not enter history.')})
+  const before = globalThis.structuredClone(scene.state.wardrobe)
+  for (const id of [worn.id, sleeve.id]) {
+    const args = request({replace: id}),
+      staged = {added: packet(id), receipt: {}, wardrobe: {}},
+      incomingCopy = globalThis.structuredClone(staged.added)
+    assert.throws(() => OutfitMesh.target(scene.editor, args), /Unbind/u)
+    assert.throws(() => OutfitMesh.place(scene.editor, args, staged), /Unbind/u)
+    assert.deepEqual(staged.added, incomingCopy)
+  }
+  assert.deepEqual(scene.state.wardrobe, before)
+  assert.equal(new OutfitMesh(scene.editor).worn(worn.id), child)
+  const late = session([tee, worn, sleeve, incoming]),
+    args = request({replace: sleeve.id})
+  assert.equal(OutfitMesh.target(late.editor, args).id, sleeve.id)
+  attach(late)
+  const staged = {added: packet(sleeve.id), receipt: {}, wardrobe: {}}
+  const lateBefore = globalThis.structuredClone(late.state.wardrobe)
+  assert.throws(() => OutfitMesh.place(late.editor, args, staged), /Unbind/u)
+  // An unrelated valid slot remains eligible; the guard does not match material or names.
+  assert.equal(OutfitMesh.target(late.editor, request({replace: incoming.id})).id, incoming.id)
+  assert.deepEqual(late.state.wardrobe, lateBefore)
+  const earlier = session()
+  swap(earlier, sleeve.id)
+  attach(earlier)
+  const after = globalThis.structuredClone(earlier.state.wardrobe)
+  Object.assign(earlier.editor, {edit: () => assert.fail('A refused restore must not enter history.')})
+  assert.throws(restoring(earlier, sleeve.id), /Unbind/u)
+  assert.deepEqual(earlier.state.wardrobe, after)
+  const malformed = session(),
+    inherited = new OutfitMesh(malformed.editor).worn(worn.id)
+  Object.setPrototypeOf(inherited, {id: worn.id})
+  Reflect.deleteProperty(inherited, 'id')
+  Object.assign(inherited, {surfaceAttachment: undefined})
+  assert.throws(() => OutfitMesh.target(malformed.editor, request({replace: worn.id})), /Unbind/u)
+  /** @type {unknown} */
+  const inheritedOwner = Object.setPrototypeOf({}, {owner: sleeve.id})
+  Object.assign(inherited, {surfaceAttachment: inheritedOwner})
+  assert.throws(() => OutfitMesh.target(malformed.editor, request({replace: sleeve.id})), /Unbind/u)
+})
+
+/** @param {string} id - Worn selection. @param {'initial' | 'chooser' | 'read'} timing - When the live link appears. */
+const chooserRefuses = async (id, timing) => {
+  const scene = session(),
+    calls = {choose: 0, read: 0, edit: 0, notify: 0, errors: /** @type {string[]} */ ([])},
+    source = packet(id)
+  Object.assign(scene.state.wardrobe, {selected: id})
+  if (timing === 'initial') {
+    attach(scene)
+  }
+  Object.assign(scene.editor, {
+    tab: 'Clothing',
+    clothing: {showOutfit: () => assert.fail('Do not reveal a refused replacement.')},
+    edit: () => {
+      calls.edit += 1
+    },
+    notify: () => {
+      calls.notify += 1
+    },
+    /** @param {unknown} error - Native caught refusal. */
+    error: error => {
+      calls.errors.push(String(error))
+    }
+  })
+  const text = JSON.stringify({version: 1, items: [source]}),
+    file = new globalThis.File([text], 'swap.garment.json')
+  Object.defineProperty(file, 'text', {
+    value: async () => {
+      calls.read += 1
+      await Promise.resolve()
+      if (timing === 'read') {
+        attach(scene)
+      }
+      return text
+    }
+  })
+  const action = importAction(scene.editor, async () => {
+    calls.choose += 1
+    await Promise.resolve()
+    if (timing === 'chooser') {
+      attach(scene)
+    }
+    return file
+  })
+  assert.ok(action !== false)
+  await action.run()
+  assert.equal(calls.choose, timing === 'initial' ? 0 : 1)
+  assert.equal(calls.read, timing === 'read' ? 1 : 0)
+  assert.deepEqual([calls.edit, calls.notify, calls.errors.length], [0, 0, 1])
+  assert.match(calls.errors.at(0) ?? '', /Unbind/u)
+  assert.equal(new OutfitMesh(scene.editor).worn(worn.id).id, worn.id)
+  assert.equal(new OutfitMesh(scene.editor).worn(sleeve.id).id, sleeve.id)
+}
+
+await test('native chooser refuses before opening or after a new parent link without committing', async () => {
+  await chooserRefuses(worn.id, 'initial')
+  await chooserRefuses(sleeve.id, 'initial')
+  await chooserRefuses(sleeve.id, 'chooser')
+  await chooserRefuses(sleeve.id, 'read')
+})
+
+await test('whole-outfit changes refuse current and raw incoming attachments before normalization', () => {
+  const plain = {version: 1, selected: worn.id, items: [worn, sleeve]},
+    linked = {...plain, items: [{...worn, surfaceAttachment: {owner: sleeve.id}}, sleeve]},
+    current = {wardrobe: linked, look: {clothing: true, shade: 'studio'}},
+    before = globalThis.structuredClone(current)
+  assert.throws(() => {
+    wearOutfit(current, plain)
+  }, /Unbind/u)
+  assert.deepEqual(current, before)
+  const raw = {...plain, items: [{...worn, surfaceAttachment: undefined}, sleeve]},
+    ordinary = {wardrobe: plain, look: {clothing: false}},
+    old = globalThis.structuredClone(ordinary)
+  assert.throws(() => {
+    wearOutfit(ordinary, raw)
+  }, /surface attachment/u)
+  assert.deepEqual(ordinary, old)
+  /** @type {unknown} */
+  const inheritedItems = Object.setPrototypeOf({version: 1}, {items: raw.items})
+  assert.throws(() => {
+    wearOutfit(ordinary, inheritedItems)
+  }, /surface attachment/u)
+  assert.deepEqual(ordinary, old)
 })
