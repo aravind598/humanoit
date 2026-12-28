@@ -112,6 +112,7 @@ const viewOf = (solved: Solved, ids: readonly string[]): ReturnType<Hold['live']
  * @param {unknown} editor - Read the current wardrobe during direct body previews.
  * @returns {Hold} Per-workspace visibility, preview and clear hooks.
  */
+// Cached draws and their status belong to the preview group, not these hidden live instances.
 function surfaceHold(editor: unknown): Hold {
   let temporary = false,
     cached = false,
@@ -145,7 +146,6 @@ function surfaceHold(editor: unknown): Hold {
     preview,
     frame: (look, records, frame): void => {
       temporary = false
-      // Cached draws and their status belong to the preview group, not these hidden live instances.
       cached = isFields(frame) && isFields(frame.preview)
       if (isFields(look) && look.bodyEditing === true) {
         preview(records)
@@ -156,6 +156,7 @@ function surfaceHold(editor: unknown): Hold {
     clear: (): void => {
       temporary = false
       cached = false
+      solved = undefined
       ids.clear()
       poses.clear()
     },

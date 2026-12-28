@@ -703,7 +703,5 @@ const libraryImportRace = async context => {
 }
 await test('Library import ownership survives delayed picker, reads and decoders', libraryImportRace)
 
-await test('an assistant binds and unbinds a surface decoration', async () => {
-  const {checks} = await import('./surface-review-checks.mjs')
-  await checks()
-})
+await test('an assistant binds and unbinds a surface decoration', async () =>
+  (await import('./surface-review-checks.mjs')).checks())
