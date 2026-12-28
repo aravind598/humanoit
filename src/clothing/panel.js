@@ -12,6 +12,7 @@ import {addGarment,createWardrobe,duplicateGarment,fabrics,moveGarment,removeGar
 import {applyZfab} from './wardrobe-zfab.js'
 import {draftTrousers} from './trousers.js'
 import garmentFields from './garment-fields.ts'
+import {surfaceControls} from './surface-attach.ts'
 import {damageRegions,supportsContact,isTop,garmentSlot,usesPulloverGrid} from './definitions.js'
 import './panel.css'
 
@@ -255,6 +256,7 @@ function garmentHeader(ctx,item,key){
   const scope=key==='whole'&&list.length>1?'All regions':region.name
   const header=div('stack garment-controls',
     div('split',name,div('garment-actions',pattern,side,save,duplicate,remove)),
+    surfaceControls(ctx,item),
     !metal&&regions,!metal&&div('split',span('garment-title',scope),div('garment-actions garment-fabric',icon('SwatchBook'),preset,load)))
   if(metal){
     const digits=['Hands','Feet'].flatMap(area=>digitNames(area).map(d=>[d,digitLabel(area,d)]))

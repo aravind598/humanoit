@@ -1,10 +1,12 @@
-import {BufferAttribute, BufferGeometry, Group, Mesh} from 'three'
+import {BufferAttribute, BufferGeometry, Group, Mesh, PerspectiveCamera} from 'three'
 import {normalizeWardrobe, packWardrobe} from '../../src/clothing/wardrobe.js'
 import {garmentFrames} from '../../src/clothing/garment-frame.ts'
 import {poseProjectGeometry} from '../../src/clothing/project-geometry.js'
 import {runSessionCommand} from '../../src/automation/session-work.ts'
 import {surfaceChild} from '../../src/clothing/surface-child.ts'
 import {surfaceHold} from '../../src/clothing/surface-hold.ts'
+import {isCallable} from '../../src/clothing/rigid-seat.ts'
+import {surfaceAttach} from '../../src/clothing/surface-attach.ts'
 
 // Run by capture-switch.test.mjs, which already stubs the private tables that outfit.js imports.
 /**
@@ -121,7 +123,18 @@ const solve = () => {
   solver.finish(records, world.frame)
 }
 
+/** @type {string[]} */
+const said = []
+
 const editor = Object.assign(world, {
+  /** @type {(message: string) => void} */
+  notify: message => {
+    said.push(message)
+  },
+  /** @type {(error: unknown) => void} */
+  error: error => {
+    said.push(String(error))
+  },
   motion: {},
   origin: null,
   /** @type {unknown} */
@@ -204,6 +217,100 @@ const follows = async rest => {
   solve()
 }
 
+// Three parts over two regions: the cut groups faces by region, not by authored order.
+const grouped = () => {
+  const parts = ['a', 'b', 'a'].map(region => Object.assign({}, piece, {region})),
+    indices = Uint32Array.from([0, 1, 2, 6, 7, 8, 3, 4, 5]),
+    positions = new Float32Array(27),
+    item = {id: 'cloth', type: 'projectGarment', geometry: {version: 1, parts}, regions: {a: {}, b: {}}},
+    group = new Group(),
+    regions = ['a', 'a', 'a', 'b', 'b', 'b', 'a', 'a', 'a']
+  garmentFrames(() => item).connect(group, null, {positions, indices, regions}, positions)
+  /** @type {unknown} */
+  const picker = Reflect.get(group.userData, 'faceAt')
+  if (!isCallable(picker)) {
+    throw new Error('the cut publishes no face picker')
+  }
+  verify(
+    'a picked face maps back to its authored part',
+    JSON.stringify([0, 1, 2, 3].map(at => Reflect.apply(picker, undefined, [at]))) ===
+      JSON.stringify([
+        {...face, region: 'a'},
+        {...face, region: 'a', part: 2},
+        {...face, region: 'b', part: 1},
+        undefined
+      ])
+  )
+}
+
+// A canvas and its host that only dispatch events. The camera and raycast are real.
+const viewport = () => {
+  const parent = new globalThis.EventTarget(),
+    canvas = Object.assign(new globalThis.EventTarget(), {
+      parentElement: parent,
+      getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100}),
+      focus: () => undefined
+    }),
+    camera = new PerspectiveCamera(50, 1, 0.01, 10)
+  camera.position.set(0.03, 1.53, 0.5)
+  camera.updateMatrixWorld()
+  return {parent, stage: {camera, figure: {group: world.stage.figure.group}, renderer: {domElement: canvas}}}
+}
+
+// The Clothing panel drives the same connector with the face under a real viewport click.
+const panelChecks = async () => {
+  grouped()
+  Object.assign(globalThis.document, {
+    createElement: () => ({
+      style: {},
+      setAttribute: () => undefined,
+      append: () => undefined,
+      remove: () => undefined
+    })
+  })
+  Object.defineProperty(globalThis, 'addEventListener', {configurable: true, value: () => undefined})
+  const {parent, stage} = viewport()
+  Object.assign(editor, {stage, dom: {host: parent}})
+  // The control props lie on the garment, so only the front one can be hit there.
+  let shown = ['other-0', 'cloth', 'badge']
+  Object.assign(editor.clothing, {instances: () => shown.map(id => records.get(id))})
+  editor.frame = reference
+  solve()
+  const panel = surfaceAttach(editor),
+    steps = undo.length
+  if (!panel) {
+    throw new Error('the panel needs the editor')
+  }
+  /** @type {(clientX: number) => void} */
+  const click = clientX => {
+    parent.dispatchEvent(
+      Object.assign(new globalThis.Event('pointerdown'), {button: 0, clientX, clientY: 50})
+    )
+  }
+  panel.toggle('badge')
+  click(99)
+  verify('a click on empty space keeps picking', panel.child === 'badge' && said.length === 0)
+  click(50)
+  verify('only a garment face is accepted', panel.child === 'badge' && said.splice(0).length === 1)
+  shown = ['cloth', 'badge']
+  click(50)
+  panel.cancel()
+  await panel.settled
+  verify(
+    'cancel during the source check writes nothing',
+    !linked() && said.length === 0 && undo.length === steps
+  )
+  panel.toggle('badge')
+  click(50)
+  await panel.settled
+  verify(`a clicked face attaches in one step: ${said.join(' | ')}`, linked() && undo.length === steps + 1)
+  verify('picking ends after the click', panel.child === undefined)
+  const {wardrobe} = editor.s
+  editor.s.wardrobe = {...wardrobe, items: wardrobe.items.filter(item => item.id !== 'cloth')}
+  await panel.detach('badge')
+  verify('detach works without the garment', !linked() && undo.length === steps + 2)
+}
+
 const checks = async () => {
   Object.defineProperty(globalThis, 'document', {configurable: true, value: {querySelector: () => null}})
   solve()
@@ -262,6 +369,7 @@ const checks = async () => {
   verify('detach is credited', linked())
   await call('humanoit_redo_edit', {tool})
   verify('detach and its history leave ten neighbors', !linked() && neighbors() === beside)
+  await panelChecks()
   solver.clear()
 }
 

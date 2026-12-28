@@ -1,7 +1,7 @@
 import {isFields} from './rigid-seat.ts'
 import {meshComparison, sameComparison} from './mesh-snapshot.js'
 import {z} from 'zod'
-import {BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3} from 'three'
+import {BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, Vector3} from 'three'
 
 type Points = Readonly<ArrayLike<number>>
 type Corners = readonly [number, number, number]
@@ -32,6 +32,7 @@ const minEdge = 1e-6,
   }
 
 const index = z.int().nonnegative().max(39999),
+  ordered = z.tuple([index, index, index]).readonly(),
   face = z
     .strictObject({
       owner: z.string().min(1).max(80),
@@ -39,11 +40,12 @@ const index = z.int().nonnegative().max(39999),
       version: z.string().min(1).max(128),
       part: z.int().nonnegative().max(23),
       triangle: z.int().nonnegative().max(79999),
-      sites: z.tuple([index, index, index]).readonly()
+      sites: ordered
     })
     .readonly()
 
 type Face = z.infer<typeof face>
+type Picked = Omit<Face, 'version'>
 interface Part {
   readonly region: string
   readonly positions: readonly number[]
@@ -91,7 +93,7 @@ const owns = (geometry: unknown, positions: Points, indices: Points): boolean =>
     return meshComparison({wardrobe: {items: [{id, geometry, fit, drape}]}})
   },
   // A material group may combine several parts. The cut preserves vertex order, not face order.
-  groupedIndex = (parts: readonly Part[], site: Face): number => {
+  groupedIndex = (parts: readonly Part[], site: Pick<Face, 'part' | 'region' | 'triangle'>): number => {
     const sizes = new Map<string, number>()
     let slot = 3 * site.triangle
     for (const [i, p] of parts.entries()) {
@@ -107,6 +109,21 @@ const owns = (geometry: unknown, positions: Points, indices: Points): boolean =>
       slot += count
     }
     return slot
+  },
+  // The inverse of groupedIndex, for a face hit on the displayed mesh.
+  faceOf = ({item, cut}: Pick<Live, 'item' | 'cut'>, faceIndex: number): Picked | undefined => {
+    const region = cut.regions.at(cut.indices[3 * faceIndex] ?? Number.NaN),
+      {parts} = item.geometry
+    for (const [part, {indices, region: own}] of parts.entries()) {
+      if (region !== undefined && own === region) {
+        const triangle = faceIndex - groupedIndex(parts, {part, region, triangle: 0}) / 3,
+          sites = ordered.safeParse(indices.slice(3 * triangle, 3 * triangle + 3))
+        if (triangle >= 0 && sites.success) {
+          return {owner: item.id, region, part, triangle, sites: sites.data}
+        }
+      }
+    }
+    return undefined
   },
   cornersOf = (site: Face, source: Live): Corners | undefined => {
     const {part, triangle, region, sites} = site,
@@ -232,6 +249,18 @@ function reviewFace(read: () => Live | undefined, request: unknown, resolve: Out
   return first.kind === 'unavailable' ? first : {kind: 'reviewed', sample}
 }
 
+// Unreviewed: names a clicked triangle of the current cut for `review` to check. Set on the
+// group, so the solver's instance type and its callers stay as they are.
+const publishPicker = (group: unknown, itemOf: () => unknown, cutOf: () => Live['cut'] | undefined): void => {
+  if (group instanceof Group) {
+    group.userData['faceAt'] = (faceIndex: number): Picked | undefined => {
+      const item = itemOf(),
+        cut = cutOf()
+      return cut && garment(item) ? faceOf({item, cut}, faceIndex) : undefined
+    }
+  }
+}
+
 /**
  * Connect a garment cut once at build time. Review by worn ID, outfit version, region,
  * zero-based part and triangle, and three ordered part-local vertex indices. The resolver
@@ -248,6 +277,7 @@ export function garmentFrames(itemOf: () => unknown): Reader {
   const connect: Reader['connect'] = (group, mesh, cut, positions) => {
       active = undefined
       ready = false
+      publishPicker(group, itemOf, () => active?.cut)
       const item = itemOf()
       if (
         garment(item) &&
