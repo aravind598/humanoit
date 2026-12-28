@@ -67,9 +67,9 @@ const same = (left: readonly unknown[], right: readonly unknown[]): boolean =>
   }
 
 /**
- * Disabled authoring seam. One transaction owns one read-only preparation. The native
+ * One transaction owns one read-only preparation. The native
  * mutation is deliberately synchronous: the existing recorded tool loader credits only
- * writes before the first await. Do not register a command until codec and evaluator land.
+ * writes before the first await.
  */
 export class SurfaceAttachmentEdit extends OutfitEdit {
   #started = false

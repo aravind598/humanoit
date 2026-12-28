@@ -702,3 +702,6 @@ const libraryImportRace = async context => {
   assert.equal(previews.at(-1), 'navigated.glb')
 }
 await test('Library import ownership survives delayed picker, reads and decoders', libraryImportRace)
+
+await test('an assistant binds and unbinds a surface decoration', async () =>
+  (await import('./surface-review-checks.mjs')).checks())

@@ -279,6 +279,8 @@ interface Solver {
   readonly begin: (items: unknown) => void
   readonly finish: (records: Records, frame: unknown) => void
   readonly applied: (id: string) => boolean
+  /** Layers of the last solve, for an assistant review. A cached draw hides them, which a review refuses. */
+  readonly live: (ids: readonly string[]) => Readonly<{frame: unknown; layers: Items}> | undefined
   readonly clear: () => void
 }
 
@@ -289,7 +291,8 @@ interface Solver {
  */
 function surfaceSolve(editor: unknown): Solver {
   let redraw: (() => void) | undefined,
-    items: Items = []
+    items: Items = [],
+    solved: Solver['live'] | undefined
   const shown = new Set<string>(),
     checks = sources(
       () => items,
@@ -313,6 +316,7 @@ function surfaceSolve(editor: unknown): Solver {
       const stage = isFields(editor) ? editor.stage : undefined,
         root = isFields(stage) && isFields(stage.figure) ? stage.figure.group : undefined,
         preview = isFields(frame) && isFields(frame.preview) ? frame.preview.group : undefined
+      solved = (ids): ReturnType<Solver['live']> => ({frame, layers: ids.map(id => records.get(id))})
       for (const child of items) {
         if (isFields(child) && typeof child.id === 'string' && Object.hasOwn(child, 'surfaceAttachment')) {
           const pair = pairOf(items, child, records, root, preview),
@@ -324,10 +328,12 @@ function surfaceSolve(editor: unknown): Solver {
       }
     },
     applied: (id): boolean => shown.has(id),
+    live: ids => solved?.(ids),
     clear: (): void => {
       checks.clear()
       shown.clear()
       items = []
+      solved = undefined
     }
   }
 }

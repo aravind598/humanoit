@@ -16,6 +16,7 @@ interface Hold {
   readonly previewing: () => boolean
   readonly unavailable: (id: unknown) => boolean
   readonly clear: () => void
+  readonly live: ReturnType<typeof surfaceSolve>['live']
 }
 
 const linked = (item: unknown): boolean => isFields(item) && Object.hasOwn(item, 'surfaceAttachment')
@@ -153,7 +154,8 @@ function surfaceHold(editor: unknown): Hold {
       temporary = false
       ids.clear()
       poses.clear()
-    }
+    },
+    live: layers => (temporary ? undefined : poses.live(layers))
   }
 }
 

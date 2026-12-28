@@ -380,6 +380,7 @@ export {
   attachmentPlacement,
   attachmentSource,
   checkSurfaceAttachments,
+  hashText,
   hasSurfaceAttachment,
   isSurfaceAttachmentRelated,
   isWardrobeEnvelope,
