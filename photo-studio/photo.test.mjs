@@ -45,24 +45,34 @@ for(const stage of ['renderer.init','parseAsync','setScene']){
     assert.deepEqual(calls,['early',stage])
   })
 }
-test('exclude backdrop and floor, use material eye landmarks, reject empty scenes',()=>{
-  const root=new Group()
-  function add(name,size,y){
-    const mesh=new Mesh(new BoxGeometry(...size),new MeshBasicMaterial({name}))
-    mesh.position.y=y
-    root.add(mesh)
-  }
-  add('set',[8,5,.01],2.5)
-  add('floor',[8,.01,8],0)
-  const ground=new Group()
-  ground.name='Ground_Plane'
-  ground.add(new Mesh(new BoxGeometry(50,1,50)))
+await test('exclude backdrop and floor, use material eye landmarks, reject empty scenes', () => {
+  const root = new Group(),
+    /** @type {(name: string, size: readonly [number, number, number], y: number) => void} */
+    add = (name, size, y) => {
+      const mesh = new Mesh(new BoxGeometry(...size), new MeshBasicMaterial({name}))
+      mesh.position.y = y
+      root.add(mesh)
+    }
+  add('set', [8, 5, 0.01], 2.5)
+  add('floor', [8, 0.01, 8], 0)
+  const ground = new Group()
+  ground.name = 'Ground_Plane'
+  ground.add(new Mesh(new BoxGeometry(50, 1, 50)))
   root.add(ground)
-  assert.throws(()=>framing(root))
-  add('skin',[.4,1.8,.25],.9)
-  add('sclera',[.08,.01,.01],1.63)
-  const {head,size}=framing(root)
-  assert.ok(Math.abs(head.y-1.63)<.001&&Math.abs(size.y-1.8)<.001)
+  assert.throws(() => framing(root))
+
+  add('skin', [0.4, 1.8, 0.25], 0.9)
+  // Without eye landmarks the fallback follows the subject in world space.
+  root.position.set(3, 2, -4)
+  const fallback = framing(root)
+  assert.equal(fallback.head.x, 3)
+  assert.equal(fallback.head.z, -4)
+  assert.ok(Math.abs(fallback.head.y - (3.8 - 0.086 * 1.8)) < 0.001)
+
+  root.position.set(0, 0, 0)
+  add('sclera', [0.08, 0.01, 0.01], 1.63)
+  const {head, size} = framing(root)
+  assert.ok(Math.abs(head.y - 1.63) < 0.001 && Math.abs(size.y - 1.8) < 0.001)
 })
 const view={position:[0,1,2],target:[0,1,0],size:512}
 function binary(extra={}){
