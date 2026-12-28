@@ -321,7 +321,6 @@ const isPlaybackModule = value =>
   value !== null &&
   'motionPlayback' in value &&
   typeof value.motionPlayback === 'function'
-
 /** @type {(value: unknown) => value is {panel: () => unknown, stop: (redraw?: boolean) => void, cancelPreview: () => void, startRoutine: () => void, readonly playing: boolean, readonly id: string, hasClip: (id: string) => boolean}} */
 const isPlayback = value =>
   typeof value === 'object' &&
@@ -329,7 +328,6 @@ const isPlayback = value =>
   ['panel', 'stop', 'cancelPreview', 'startRoutine', 'hasClip'].every(key => key in value) &&
   'playing' in value &&
   'id' in value
-
 // Real Library panel callbacks with the picker, decoder and preview boundaries
 // replaced. Explicit entry signals prevent the test from racing its own stubs.
 /** @type {(context: Readonly<{after: (cleanup: () => void) => void}>) => Promise<void>} */
@@ -479,6 +477,7 @@ const libraryImportRace = async context => {
     loading: false,
     dom: {references: {active: false}},
     updateView: ignore,
+    refresh: ignore,
     runtime: {root: {}},
     eyes: {mode: 'off', set: ignore},
     stage: {update: ignore},
@@ -671,9 +670,10 @@ const libraryImportRace = async context => {
   await soma()
   assert.equal(motion.id, awayId)
   ctx.tab = 'Animation'
-  // A redraw refits the model and a PNG capture holds loading: the file is still taken.
+  // A redraw refits the model, a comparison restores a copy of the character, a PNG capture holds loading.
   const redrawn = await importing('redrawn.glb')
   ctx.model = {rest: {}}
+  ctx.s = createState()
   await redrawn.finish()
   assert.equal(previews.at(-1), 'redrawn.glb')
   const captured = await importing('captured.glb')

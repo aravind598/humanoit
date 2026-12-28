@@ -451,14 +451,14 @@ export function motionPlayback(ctx){
     }
   }
   // Both Library pickers share ownership, claimed once a usable file is chosen.
-  // SOMA-X also keeps its fitted model, loading and Library page checks.
+  // SOMA-X also keeps its character, fitted model, loading and Library page checks.
   function beginLibraryImport(/** @type {boolean} */ libraryOnly=false) {
     const request=++importRequest,token=task,model=ctx.model,state=ctx.s
     let claimed=false
     /** @type {unknown} */
     const editor = ctx
     const current=()=>request>importStop&&request>=importOwner&&(!claimed||activeImport===request)&&
-      typeof editor==='object'&&editor!==null&&'s' in editor&&editor.s===state&&!capture&&
+      typeof editor==='object'&&editor!==null&&(claimed&&!libraryOnly||'s' in editor&&editor.s===state)&&!capture&&
       (!libraryOnly||(claimed||task===token)&&'model' in editor&&editor.model===model&&
       !('loading' in editor&&Boolean(editor.loading))&&
       'tab' in editor&&editor.tab==='Animation'&&'sub' in editor&&editor.sub==='Library')
