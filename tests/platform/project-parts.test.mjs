@@ -674,3 +674,59 @@ await test('checked synchronous placement is the same canonical source as the as
     /parent must be a flexible project garment/u
   )
 })
+
+await test('native guard rejects an own non-enumerable marker before the accessory options spread', () => {
+  const options = Object.defineProperty({}, 'surfaceAttachment', {value: null})
+  assert.throws(() => createGarment('accessory', options), wardrobeRefusal)
+})
+
+await test('effective inherited collection and identity cannot bypass refusal of own markers', async () => {
+  const {record} = await attachmentRecordFor(),
+    {wardrobe} = stagedAttachment(record),
+    /** @type {unknown} */
+    inherited = Object.create(wardrobe)
+  assert.throws(() => packWardrobe(inherited), wardrobeRefusal)
+  assert.throws(() => removeGarment(inherited, attachmentParent.id), wardrobeRefusal)
+  const fresh = stagedAttachment(record),
+    before = JSON.stringify(fresh.wardrobe)
+  Object.setPrototypeOf(fresh.child, {id: attachmentChild.id})
+  Reflect.deleteProperty(fresh.child, 'id')
+  const withoutOwnId = JSON.stringify(fresh.wardrobe)
+  assert.notEqual(withoutOwnId, before)
+  for (const edit of [removeGarment, duplicateGarment, resetGarment]) {
+    assert.throws(() => edit(fresh.wardrobe, attachmentChild.id), wardrobeRefusal)
+    assert.equal(JSON.stringify(fresh.wardrobe), withoutOwnId)
+  }
+})
+
+await test('canonical codec refuses inherited required fields and guard refuses inherited owner of own marker', async () => {
+  const {record} = await attachmentRecordFor(),
+    {owner, ...rest} = record,
+    /** @type {unknown} */
+    inheritedOwner = Object.assign(Object.create({owner}), rest),
+    /** @type {unknown} */
+    inheritedDigest = Object.assign(Object.create({parent: record.source.parent}), {
+      child: record.source.child
+    }),
+    /** @type {unknown} */
+    inheritedRotation = Object.assign(Object.create({rotation: record.restOffset.rotation}), {
+      translation: record.restOffset.translation
+    })
+  assert.throws(() => readSurfaceAttachment(inheritedOwner), /Invalid surface attachment/u)
+  assert.throws(
+    () => readSurfaceAttachment({...record, source: inheritedDigest}),
+    /Invalid surface attachment/u
+  )
+  assert.throws(
+    () => readSurfaceAttachment({...record, restOffset: inheritedRotation}),
+    /Invalid surface attachment/u
+  )
+  const inheritedSite = [...record.sites]
+  Object.setPrototypeOf(inheritedSite, {1: record.sites[1]})
+  Reflect.deleteProperty(inheritedSite, '1')
+  assert.throws(() => readSurfaceAttachment({...record, sites: inheritedSite}), /Invalid surface attachment/u)
+  const accessorOwner = Object.defineProperty({...record}, 'owner', {get: () => record.owner})
+  assert.throws(() => readSurfaceAttachment(accessorOwner), /Invalid surface attachment/u)
+  const {wardrobe} = stagedAttachment(inheritedOwner)
+  assert.throws(() => removeGarment(wardrobe, attachmentParent.id), wardrobeRefusal)
+})

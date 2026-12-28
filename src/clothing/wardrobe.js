@@ -302,6 +302,9 @@ function buildGarment(type,options,maps){
   return item
 }
 export function createGarment(type,options={}){
+  if(hasSurfaceAttachment(options)){
+    throw new Error('Surface attachment imports are not available yet.')
+  }
   if(type==='accessory'&&options.accessory===undefined)options={...options,accessory:blankAccessory()}
   return buildGarment(type,options)
 }

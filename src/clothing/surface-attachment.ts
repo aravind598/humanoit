@@ -44,21 +44,17 @@ const safeName = (name: string): boolean => !Object.hasOwn(Object.prototype, nam
 
 type SurfaceAttachment = z.infer<typeof attachmentRecord>
 
-const readSurfaceAttachment = (value: unknown): SurfaceAttachment => {
-  const parsed = attachmentRecord.safeParse(value)
-  if (!parsed.success) {
-    throw new Error('Invalid surface attachment record.')
-  }
-  return parsed.data
-}
-
-const ownField = (item: unknown, key: string): unknown => {
-    if (typeof item === 'object' && item !== null && Object.hasOwn(item, key)) {
+const effectiveField = (item: unknown, key: string): unknown => {
+    if (typeof item === 'object' && item !== null) {
       const value: unknown = Reflect.get(item, key)
       return value
     }
     return undefined
   },
+  ownField = (item: unknown, key: string): unknown =>
+    typeof item === 'object' && item !== null && Object.hasOwn(item, key)
+      ? effectiveField(item, key)
+      : undefined,
   nativeId = (item: unknown): unknown => ownField(item, 'id'),
   hasSurfaceAttachment = (item: unknown): boolean =>
     typeof item === 'object' && item !== null && Object.hasOwn(item, 'surfaceAttachment'),
@@ -67,10 +63,11 @@ const ownField = (item: unknown, key: string): unknown => {
     items.some(
       item =>
         hasSurfaceAttachment(item) &&
-        (nativeId(item) === id || ownField(ownField(item, 'surfaceAttachment'), 'owner') === id)
+        (effectiveField(item, 'id') === id ||
+          effectiveField(ownField(item, 'surfaceAttachment'), 'owner') === id)
     ),
   wardrobeItems = (wardrobe: unknown): readonly unknown[] => {
-    const items = ownField(wardrobe, 'items')
+    const items = effectiveField(wardrobe, 'items')
     return Array.isArray(items) ? items : []
   },
   wardrobeHasSurfaceAttachment = (wardrobe: unknown): boolean =>
@@ -80,6 +77,49 @@ const ownField = (item: unknown, key: string): unknown => {
       throw new Error('Unbind the surface attachment before editing this layer.')
     }
   }
+
+// The schema validates values, but inherited or accessor fields are not an authored record.
+const ownData = (value: Readonly<object>, key: PropertyKey): boolean => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    return descriptor !== undefined && Object.hasOwn(descriptor, 'value')
+  },
+  plainFields = (value: unknown, fields: readonly string[]): boolean => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      return false
+    }
+    const prototype: unknown = Object.getPrototypeOf(value)
+    return (prototype === Object.prototype || prototype === null) && fields.every(key => ownData(value, key))
+  },
+  ownTuple = (value: unknown, length: number): boolean =>
+    Array.isArray(value) &&
+    value.length === length &&
+    Array.from({length}, (_, index) => ownData(value, index)).every(Boolean),
+  recordFields = Object.keys(attachmentRecord.unwrap().shape),
+  ownAttachmentRecord = (value: unknown): boolean => {
+    if (!plainFields(value, recordFields)) {
+      return false
+    }
+    const source = ownField(value, 'source'),
+      offset = ownField(value, 'restOffset')
+    return (
+      plainFields(source, ['parent', 'child']) &&
+      plainFields(offset, ['translation', 'rotation']) &&
+      ownTuple(ownField(value, 'sites'), 3) &&
+      ownTuple(ownField(offset, 'translation'), 3) &&
+      ownTuple(ownField(offset, 'rotation'), 4)
+    )
+  },
+  readSurfaceAttachment = (value: unknown): SurfaceAttachment => {
+    if (!ownAttachmentRecord(value)) {
+      throw new Error('Invalid surface attachment record.')
+    }
+    const parsed = attachmentRecord.safeParse(value)
+    if (!parsed.success) {
+      throw new Error('Invalid surface attachment record.')
+    }
+    return parsed.data
+  }
+
 // Type the existing native buffers without cloning them in this boundary schema. Native creation checks
 // aggregate limits, all indices and triangles, UV arity, anchor and fit, not just the selected face.
 const buffer = z.custom<readonly unknown[]>(value => Array.isArray(value) && !Object.hasOwn(value, 'toJSON')),
