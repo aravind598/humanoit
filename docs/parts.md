@@ -59,7 +59,7 @@ Build the mesh from the packet's `items[0].geometry.parts[0]`, so the rim is the
 - Keep the rim still. Rim vertices are those of edges with one face. Move, add and delete only inside it, keep the winding, and triangulate.
 - Shade it smooth before export. A flat-shaded export repeats vertices for every face and can have several times as many.
 - Give it a material, export a GLB, and convert it with `rigid-parts.mts` using the same joint or `garment` and a new label.
-- For one smoothed part (`--smooth-seam`), the two finishes must be equal. Copy the source packet’s `regions.<region>.material` colour and texture into that material. After converting, copy its exact `metalness` and `roughness` numbers into the rebuilt packet’s own region, because Blender rounds them (0.7 becomes 0.699999988). Otherwise the join keeps two parts.
+- For one smoothed part (`--smooth-seam`), the two finishes must be equal. Copy the source packet’s `regions.<region>.material` colour, `metalness`, `roughness` and texture into that material, or the join keeps two parts.
 - Then join the converted side, here `rebuilt.garment.json`, to the other one: `node scripts/fit/rigid-parts.mts "$work/rest.garment.json" join "$work/rebuilt.garment.json" head "Joined" "$work/joined.garment.json"`
 
 A rebuilt triangle that occupies the same three geometric positions as a remainder triangle after seam snapping is refused, even if its winding or UVs differ. Rebuild the missing side, rather than laying another face on the remainder; the refused join writes no packet.
