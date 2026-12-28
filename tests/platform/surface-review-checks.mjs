@@ -6,7 +6,7 @@ import {runSessionCommand} from '../../src/automation/session-work.ts'
 import {surfaceChild} from '../../src/clothing/surface-child.ts'
 import {surfaceHold} from '../../src/clothing/surface-hold.ts'
 import {isCallable} from '../../src/clothing/rigid-seat.ts'
-import {surfaceAttach} from '../../src/clothing/surface-attach.ts'
+import {surfaceAttach, surfaceControls} from '../../src/clothing/surface-attach.ts'
 
 // Run by capture-switch.test.mjs, which already stubs the private tables that outfit.js imports.
 /**
@@ -125,16 +125,12 @@ const solve = () => {
 
 /** @type {string[]} */
 const said = []
+/** @type {(message: unknown) => number} */
+const say = message => said.push(String(message))
 
 const editor = Object.assign(world, {
-  /** @type {(message: string) => void} */
-  notify: message => {
-    said.push(message)
-  },
-  /** @type {(error: unknown) => void} */
-  error: error => {
-    said.push(String(error))
-  },
+  notify: say,
+  error: say,
   motion: {},
   origin: null,
   /** @type {unknown} */
@@ -265,13 +261,11 @@ const viewport = () => {
 
 // The Clothing panel drives the same connector with the face under a real viewport click.
 const panelChecks = async () => {
+  const noop = () => undefined,
+    element = {style: {}, setAttribute: noop, append: noop, appendChild: noop, remove: noop}
   Object.assign(globalThis.document, {
-    createElement: () => ({
-      style: {},
-      setAttribute: () => undefined,
-      append: () => undefined,
-      remove: () => undefined
-    })
+    createElement: () => Object.assign(new globalThis.EventTarget(), element),
+    createElementNS: () => element
   })
   const {canvas, parent, stage} = viewport()
   Object.defineProperty(globalThis, 'addEventListener', {
@@ -289,14 +283,12 @@ const panelChecks = async () => {
   if (!panel) {
     throw new Error('the panel needs the editor')
   }
-  /** @type {(target: Readonly<EventTarget>, type: string, fields: object) => void} */
-  const fire = (target, type, fields) => {
-    target.dispatchEvent(Object.assign(new globalThis.Event(type), fields))
-  }
-  /** @type {(type: string, clientX: number, altKey?: boolean) => void} */
-  const send = (type, clientX, altKey = false) => {
+  /** @type {(target: Readonly<EventTarget>, type: string, fields: object) => boolean} */
+  const fire = (target, type, fields) =>
+    target.dispatchEvent(Object.assign(new globalThis.Event(type, {cancelable: true}), fields))
+  /** @type {(type: string, clientX: number, altKey?: boolean) => boolean} */
+  const send = (type, clientX, altKey = false) =>
     fire(parent, type, {altKey, button: 0, clientX, clientY: 50})
-  }
   /** @type {(clientX: number, to?: number) => void} */
   const click = (clientX, to = clientX) => {
     send('pointerdown', clientX)
@@ -348,6 +340,9 @@ const panelChecks = async () => {
   await panel.settled
   verify(`a clicked face attaches in one step: ${said.join(' | ')}`, linked() && undo.length === steps + 1)
   verify('picking ends after the click', panel.child === undefined)
+  const detach = surfaceControls(editor, {id: 'badge', type: 'projectProp', surfaceAttachment: {}}),
+    kept = detach instanceof globalThis.EventTarget && !fire(detach, 'keydown', {key: 'Enter', repeat: true})
+  verify('a held Enter cannot press the button that takes focus', kept)
   const {wardrobe} = editor.s
   editor.s.wardrobe = {...wardrobe, items: wardrobe.items.filter(item => item.id !== 'cloth')}
   editor.pending = {}

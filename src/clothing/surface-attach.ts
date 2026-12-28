@@ -12,6 +12,8 @@ type Move = (by: readonly [number, number]) => void
 type Point = Readonly<{clientX: number; clientY: number}>
 type Input = Readonly<{
   type: string
+  key?: unknown
+  repeat?: unknown
   target: unknown
   preventDefault: () => void
   stopImmediatePropagation: () => void
@@ -38,6 +40,14 @@ const panels = new WeakMap<object, AttachPanel>(),
   call = (target: unknown, name: string, ...args: readonly unknown[]): unknown => {
     const method: unknown = isFields(target) ? target[name] : undefined
     return isCallable(method) ? Reflect.apply(method, target, args) : undefined
+  },
+  // A held Enter must not pick, or press the button that takes focus.
+  heldEnter = (event: Input): boolean => {
+    const held = event.key === 'Enter' && event.repeat === true
+    if (held) {
+      event.preventDefault()
+    }
+    return held
   },
   canvasOf = (editor: Editor): EventTarget | undefined => {
     const {stage} = editor,
@@ -245,20 +255,18 @@ class AttachPanel {
   }
 
   readonly #key = (event: Input): void => {
-    const name = 'key' in event && typeof event.key === 'string' ? event.key : '',
+    const name = typeof event.key === 'string' ? event.key : '',
       arrow = arrows[name],
       canvas = canvasOf(this.#editor),
       marker = this.#marker
-    if (name === 'Enter' && 'repeat' in event && event.repeat === true) {
-      // A held key must not pick or press the next button.
-    } else if (name === 'Escape') {
+    if (name === 'Escape') {
       this.#dismiss()
     } else if (event.target !== canvas || !marker || (!arrow && name !== 'Enter')) {
       return
     } else if (arrow) {
       const speed = 'shiftKey' in event && event.shiftKey === true ? 5 : 1
       marker.move([arrow[0] * speed, arrow[1] * speed])
-    } else {
+    } else if (!heldEnter(event)) {
       const rect = boundsOf(canvas),
         [x, y] = marker.at
       this.#choose(rect && {clientX: rect.left + x * rect.width, clientY: rect.top + y * rect.height})
@@ -302,6 +310,7 @@ function surfaceControls(editor: unknown, item: unknown): unknown {
       armed || linked ? 'X' : 'Pin',
       'secondary small'
     )
+  call(control, 'addEventListener', 'keydown', heldEnter)
   if (panel.refocus === id) {
     globalThis.queueMicrotask(() => {
       panel.refocus = undefined
