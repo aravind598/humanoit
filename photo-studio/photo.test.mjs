@@ -17,34 +17,74 @@ import {framing} from './framing.js'
 import {lifetime} from './lifetime.js'
 import {releaseScene} from './scene-resources.js'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
-import {photoStudio,showSnapshot} from '../src/app/photo-studio.js'
+import {photoStudio, showSnapshot} from '../src/app/photo-studio.js'
 import {photoRoutes} from './server.mjs'
-import {checkCamera,checkGLB} from './contract.js'
+import {checkCamera, checkGLB} from './contract.js'
 
-test('switching projects during lazy import or editing in place never starts export',async t=>{
-  const events=new EventTarget()
-  globalThis.window=events
-  t.after(()=>{delete globalThis.window})
-  const state={name:'first'},origin={}
-  const ctx={s:state,origin,snapshot:()=>ctx.s,task:()=>assert.fail('stale request')}
-  for(const change of [()=>{ctx.s={...state}},()=>{ctx.s=state;ctx.origin={}},()=>{ctx.origin=origin;state.name='edit'}]){
-    const fingerprint=JSON.stringify(state)
-    const pending=Promise.resolve().then(()=>photoStudio(ctx,state,origin,fingerprint))
+await test('switching projects during lazy import or editing in place never starts export', async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', {configurable: true, value: new EventTarget()})
+  t.after(() => {
+    if (previous) {
+      Object.defineProperty(globalThis, 'window', previous)
+    } else {
+      Reflect.deleteProperty(globalThis, 'window')
+    }
+  })
+
+  const state = {name: 'first'},
+    origin = {},
+    ctx = {s: state, origin, snapshot: () => ctx.s, task: () => assert.fail('stale request')}
+
+  const launch = async () => {
+    const fingerprint = JSON.stringify(state)
+    // Leave one microtask for the project to change before the lazy import resolves.
+    await Promise.resolve()
+    await photoStudio(ctx, state, origin, fingerprint)
+  }
+  /** @type {(change: () => void) => Promise<void>} */
+  const check = async change => {
+    const pending = launch()
     change()
     await pending
   }
+  await check(() => {
+    ctx.s = {...state}
+  })
+  await check(() => {
+    ctx.s = state
+    ctx.origin = {}
+  })
+  await check(() => {
+    ctx.origin = origin
+    state.name = 'edit'
+  })
 })
-for(const stage of ['renderer.init','parseAsync','setScene']){
-  test('close before '+stage+' resolves releases late resources exactly once',async()=>{
-    const owner=lifetime(),calls=[]
-    owner.own(()=>calls.push('early'))
-    const pending=Promise.resolve().then(()=>owner.own(()=>calls.push(stage)))
+
+/** @type {(stage: string) => Promise<void>} */
+const checkLateRelease = async stage => {
+  await test(`close before ${stage} resolves releases late resources exactly once`, async () => {
+    const owner = lifetime()
+    /** @type {string[]} */
+    const calls = []
+    owner.own(() => {
+      calls.push('early')
+    })
+    const pending = Promise.resolve().then(() =>
+      owner.own(() => {
+        calls.push(stage)
+      })
+    )
     owner.close()
-    assert.equal(await pending,false)
+    assert.equal(await pending, false)
     owner.close()
-    assert.deepEqual(calls,['early',stage])
+    assert.deepEqual(calls, ['early', stage])
   })
 }
+await checkLateRelease('renderer.init')
+await checkLateRelease('parseAsync')
+await checkLateRelease('setScene')
+
 await test('exclude backdrop and floor, use material eye landmarks, reject empty scenes', () => {
   const root = new Group(),
     /** @type {(name: string, size: readonly [number, number, number], y: number) => void} */
@@ -74,58 +114,120 @@ await test('exclude backdrop and floor, use material eye landmarks, reject empty
   const {head, size} = framing(root)
   assert.ok(Math.abs(head.y - 1.63) < 0.001 && Math.abs(size.y - 1.8) < 0.001)
 })
-const view={position:[0,1,2],target:[0,1,0],size:512}
-function binary(extra={}){
-  const json=JSON.stringify({asset:{version:'2.0'},buffers:[{byteLength:4}],bufferViews:[{buffer:0,byteLength:4}],meshes:[{}],...extra})
-  const end=20+Math.ceil(json.length/4)*4
-  const b=Buffer.alloc(end+12,32)
-  ;[0x46546c67,2,b.length,end-20,0x4e4f534a].forEach((n,i)=>b.writeUInt32LE(n,i*4))
-  b.write(json,20)
-  b.writeUInt32LE(4,end)
-  b.writeUInt32LE(0x004e4942,end+4)
-  return b
+const camera = {position: [0, 1, 2], target: [0, 1, 0], size: 512}
+
+/**
+ * @param {Readonly<Record<string, unknown>>} [extra] - Synthetic GLB overrides.
+ * @returns {Buffer<ArrayBuffer>} A self-contained buffer with a padded JSON chunk and four data bytes.
+ */
+function binary(extra = {}) {
+  const json = JSON.stringify({
+    asset: {version: '2.0'},
+    buffers: [{byteLength: 4}],
+    bufferViews: [{buffer: 0, byteLength: 4}],
+    meshes: [{}],
+    ...extra
+  })
+  const end = 20 + Math.ceil(json.length / 4) * 4
+  const bytes = globalThis.Buffer.alloc(end + 12, 32)
+  const header = [0x4654_6c67, 2, bytes.length, end - 20, 0x4e4f_534a]
+  for (const [index, value] of header.entries()) {
+    bytes.writeUInt32LE(value, index * 4)
+  }
+  bytes.write(json, 20)
+  bytes.writeUInt32LE(4, end)
+  bytes.writeUInt32LE(0x004e_4942, end + 4)
+  return bytes
 }
-test('reject malformed, external and animated snapshots and arbitrary output settings',()=>{
+await test('reject malformed, external and animated snapshots and arbitrary output settings', () => {
   checkGLB(binary())
-  for(const b of [binary().subarray(1),binary({images:[{uri:'file:///image.png'}]}),binary({animations:[{}]}),
-    binary({bufferViews:[{buffer:0,byteLength:20}]})])assert.throws(()=>checkGLB(b))
-  for(const extra of [{size:4096},{path:'out.png'},{target:view.position},{target:[21,0,0]}])
-    assert.throws(()=>checkCamera({...view,...extra}))
-  assert.throws(()=>photoRoutes({host:'localhost',blender:'relative'}))
+  for (const bytes of [
+    binary().subarray(1),
+    binary({images: [{uri: 'file:///image.png'}]}),
+    binary({animations: [{}]}),
+    binary({bufferViews: [{buffer: 0, byteLength: 20}]})
+  ]) {
+    assert.throws(() => {
+      checkGLB(bytes)
+    })
+  }
+  for (const extra of [{size: 4096}, {path: 'out.png'}, {target: camera.position}, {target: [21, 0, 0]}]) {
+    assert.throws(() => checkCamera({...camera, ...extra}))
+  }
+  assert.throws(() => photoRoutes({host: 'localhost', blender: 'relative'}))
 })
-test('local worker is optional, origin and key bound, serialized and cancellable',async t=>{
-  let route
-  const server=createServer((req,res)=>route(req,res,()=>res.end()))
-  server.listen(0,'127.0.0.1')
-  await once(server,'listening')
-  t.after(()=>{server.closeAllConnections();server.close()})
-  const host='127.0.0.1:'+server.address().port,origin='http://'+host,url=origin+'/__photo/'
-  const headers={origin,'sec-fetch-site':'same-origin','sec-fetch-dest':'iframe','content-type':'model/gltf-binary','x-view':JSON.stringify(view)}
-  const post=(body=binary(),signal,path='render')=>fetch(url+path,{method:'POST',headers,body,signal})
-  route=photoRoutes({host})
-  assert.equal((await post()).status,404)
-  const started=Promise.withResolvers(),stopped=Promise.withResolvers()
-  route=photoRoutes({host,blender:process.execPath,worker:async(b,data,v,signal)=>{
-    started.resolve()
-    await once(signal,'abort')
-    stopped.resolve()
-  }})
-  assert.equal((await post()).status,403)
-  const html=await (await fetch(url,{headers})).text()
-  headers['x-photo']=html.match(/data-key="([0-9a-f]+)"/)[1]
-  headers.origin='http://localhost'
-  assert.equal((await post()).status,403)
-  headers.origin=origin
-  assert.equal((await post(binary(),undefined,'render?path=x')).status,404)
-  assert.equal((await post(binary({images:[{uri:'x'}]}))).status,400)
-  assert.equal((await post(Buffer.alloc(2))).status,413)
-  const controller=new AbortController()
-  const pending=post(binary(),controller.signal)
-  await started.promise
-  assert.equal((await post()).status,409)
+await test('local worker is optional, origin and key bound, serialized and cancellable', async t => {
+  const server = createServer()
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address !== null && typeof address !== 'string')
+  const host = `127.0.0.1:${address.port}`,
+    origin = `http://${host}`,
+    url = `${origin}/__photo/`
+  let route = photoRoutes({host, blender: undefined})
+  /** @typedef {Readonly<Pick<import('node:http').ServerResponse, 'end' | 'destroy'>>} Reply */
+  /** @type {(request: Readonly<Pick<import('node:http').IncomingMessage, 'method' | 'url'>>, response: Reply) => void} */
+  const handle = (request, response) => {
+    route(request, response, () => {
+      response.end()
+    }).catch(() => {
+      response.destroy()
+    })
+  }
+  server.on('request', handle)
+
+  /** @type {Record<string, string>} */
+  const headers = {
+    origin,
+    'sec-fetch-site': 'same-origin',
+    'sec-fetch-dest': 'iframe',
+    'content-type': 'model/gltf-binary',
+    'x-view': JSON.stringify(camera)
+  }
+  /** @typedef {{readonly body?: Readonly<ArrayBuffer>, readonly signal?: Readonly<AbortSignal>, readonly path?: string}} RenderRequest */
+  /** @type {(options?: RenderRequest) => Promise<number>} */
+  const post = async ({body = binary().buffer, signal = null, path = 'render'} = {}) => {
+    const response = await globalThis.fetch(url + path, {method: 'POST', headers, body, signal})
+    return response.status
+  }
+  assert.equal(await post(), 404)
+
+  const events = new EventTarget()
+  const started = once(events, 'started')
+  const stopped = once(events, 'stopped')
+  /** @type {(blender: string, bytes: unknown, view: unknown, signal: Readonly<AbortSignal>) => Promise<Buffer<ArrayBuffer>>} */
+  const worker = async (_blender, _bytes, _view, signal) => {
+    events.dispatchEvent(new Event('started'))
+    await once(signal, 'abort')
+    events.dispatchEvent(new Event('stopped'))
+    return globalThis.Buffer.alloc(0)
+  }
+  route = photoRoutes({host, blender: globalThis.process.execPath, worker})
+  assert.equal(await post(), 403)
+  const response = await globalThis.fetch(url, {headers})
+  const html = await response.text()
+  const key = /data-key="([0-9a-f]+)"/u.exec(html)?.[1]
+  assert.ok(key !== undefined)
+  headers['x-photo'] = key
+  headers.origin = 'http://localhost'
+  assert.equal(await post(), 403)
+  headers.origin = origin
+  assert.equal(await post({path: 'render?path=x'}), 404)
+  assert.equal(await post({body: binary({images: [{uri: 'x'}]}).buffer}), 400)
+  assert.equal(await post({body: new ArrayBuffer(2)}), 413)
+
+  const controller = new AbortController()
+  const pending = post({signal: controller.signal})
+  await started
+  assert.equal(await post(), 409)
   controller.abort()
-  await assert.rejects(pending,{name:'AbortError'})
-  await stopped.promise
+  await assert.rejects(pending, {name: 'AbortError'})
+  await stopped
 })
 
 function previewFixture() {
