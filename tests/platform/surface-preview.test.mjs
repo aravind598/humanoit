@@ -107,7 +107,7 @@ const staleTest = () => {
     verify('jewelry still follows its joint', !guard.skipLive({type: 'silverRing'}, tests))
     for (const items of [[stocking], []]) {
       guard.update({s: {wardrobe: linked}}, {group, items})
-      verify('no stale test can show a linked joint copy', guard.skipLive(bound, tests))
+      verify('a linked child solves live behind the cache', !guard.skipLive(bound, tests))
       verify('stale cache remains hidden', !mesh.visible)
     }
     guard.clear()

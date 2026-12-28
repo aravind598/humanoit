@@ -10,7 +10,9 @@ interface Hold {
   readonly withhold: (item: unknown, instance: unknown) => boolean
   readonly restored: (item: unknown, instance: unknown) => boolean
   readonly preview: (records: Records) => void
-  readonly frame: (look: unknown, records: Records, frame?: unknown) => void
+  readonly frame: (look: unknown, records: Records) => void
+  readonly placed: (id: unknown) => boolean
+  readonly linked: () => boolean
   readonly previewing: () => boolean
   readonly unavailable: (id: unknown) => boolean
   readonly clear: () => void
@@ -107,8 +109,7 @@ function track(): Tracked {
  * @returns {Hold} Per-workspace visibility, preview and clear hooks.
  */
 function surfaceHold(editor: unknown): Hold {
-  let temporary = false,
-    cached = false
+  let temporary = false
   const {begin: hold, mark, withhold, restored, ids} = track(),
     poses = surfaceSolve(editor),
     begin: Hold['begin'] = (items, records) => {
@@ -127,7 +128,7 @@ function surfaceHold(editor: unknown): Hold {
   return {
     connect: poses.connect,
     finish: (records, frame): void => {
-      if (!temporary && !cached) {
+      if (!temporary) {
         poses.finish(records, frame)
       }
     },
@@ -135,19 +136,21 @@ function surfaceHold(editor: unknown): Hold {
     withhold,
     restored,
     preview,
-    frame: (look, records, frame): void => {
+    frame: (look, records): void => {
       temporary = false
-      // Cached draws and their status belong to the preview group, not these hidden live instances.
-      cached = isFields(frame) && isFields(frame.preview)
       if (isFields(look) && look.bodyEditing === true) {
         preview(records)
       }
     },
     previewing: (): boolean => temporary && ids.size > 0,
-    unavailable: (id): boolean => !cached && typeof id === 'string' && ids.has(id) && !poses.applied(id),
+    placed: (id): boolean => typeof id === 'string' && poses.applied(id),
+    linked: (): boolean => {
+      const items = currentItems(editor)
+      return Array.isArray(items) && items.some(item => linked(item))
+    },
+    unavailable: (id): boolean => typeof id === 'string' && ids.has(id) && !poses.applied(id),
     clear: (): void => {
       temporary = false
-      cached = false
       ids.clear()
       poses.clear()
     }
