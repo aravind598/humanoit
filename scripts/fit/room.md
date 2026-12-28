@@ -159,6 +159,13 @@ twice against the vertex budget, and a source close to the budget can be split b
 layer keeps the remainder's finish and base coverage. The rebuilt part's base coverage is dropped. Packets
 store no normals, so a curved surface may show a crease at the seam. Check it rendered and in motion.
 
+Add `--smooth-seam` and the whole surface to shade across the cut as the whole did. It needs one mesh part
+in each of the three packets and equal finishes for the two sides (region names aside). The result is one
+part, named after the whole's region. The sides share a vertex only where both triangles of a cut edge used
+one vertex in the whole and their UVs agree within 0.01 packet units, so its creases and UV seams stay. The
+report adds `sharedVertices`. Different finishes keep two parts, and their seam stays. Without the option,
+the command says when it would help.
+
 When the exact edges do not meet, open points within 0.01 mm of the same point count as one, so rounding
 noise does not split a seam. Nothing in the remainder moves, but a crack up to 0.02 mm across can
 close. If the exact edges do meet, noise in the whole surface is still printed in `openEdges`.

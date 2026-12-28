@@ -199,8 +199,22 @@ try {
     const verifyMatching = async (name, pair) => {
       const output = `${scratch}/matching-${name}.garment.json`,
         result = run([pair.rest, 'join', pair.part, 'head', label, output, whole])
-      assert.deepEqual([result.status, result.stderr], [0, ''])
+      assert.deepEqual(
+        [result.status, result.stderr],
+        [0, 'Add --smooth-seam to shade across the cut as the whole surface did.\n']
+      )
       assert.deepEqual(JSON.parse(result.stdout), {openEdges: 0, splitIdentity: 'matching'})
+      // The option adds its count to the report and writes one part, which replaces a worn layer.
+      const merged = `${scratch}/smoothed-${name}.garment.json`,
+        smoothed = run([pair.rest, 'join', pair.part, 'head', label, merged, whole, '--smooth-seam'])
+      assert.deepEqual([smoothed.status, smoothed.stderr], [0, ''])
+      assert.equal(Number(Reflect.get(JSON.parse(smoothed.stdout), 'sharedVertices')) > 0, true)
+      const text = await readFile(merged, 'utf8'),
+        [layer] = parsePacket(text).items,
+        worked = reopen({items: [{...layer, id: 'worn'}], selected: 'worn', version: 1}),
+        replaced = await startReplacement(worked)(new globalThis.File([text], 'joined.garment.json'))
+      assert.equal(layer.geometry.parts.length, 1)
+      assert.deepEqual(Reflect.get(replaced.items[0] ?? {}, 'geometry'), layer.geometry)
       const joined = await readFile(output, 'utf8')
       assert.deepEqual(trianglesOf(joined), expected)
       // Check both components through selected replacement and an original-packet restore.
@@ -227,7 +241,7 @@ try {
       output = `${scratch}/rejoined-component.garment.json`
     assert.equal(run([...rebuiltWords, rebuilt]).status, 0)
     const result = run([a.rest, 'join', rebuilt, 'head', label, output, whole])
-    assert.deepEqual([result.status, result.stderr], [0, ''])
+    assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(JSON.parse(result.stdout), {openEdges: 0, splitIdentity: 'unchecked'})
     assert.deepEqual(
       trianglesOf(await readFile(output, 'utf8')),
@@ -337,7 +351,7 @@ try {
           ...(surface === undefined ? [] : [surface])
         ])
         if (reason === null) {
-          assert.deepEqual([result.status, result.stderr], [0, ''])
+          assert.equal(result.status, 0, result.stderr)
           assert.deepEqual(JSON.parse(result.stdout), {openEdges: 0, splitIdentity: 'unchecked'})
           const wardrobe = reopen(JSON.parse(await readFile(output, 'utf8')))
           // Verify both uses of the saved edge by position: 1→0 below and 0→1 in the sides.
