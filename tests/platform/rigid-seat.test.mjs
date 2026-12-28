@@ -167,12 +167,7 @@ const site = {owner: 'strip', version: 'v1', part: 1, triangle: 0, region: 'clot
 {
   const {sample, points, live} = trial(),
     before = globalThis.structuredClone(live.item),
-    badge = [
-      new Vector3(-0.011, -0.011, 0.006),
-      new Vector3(-0.011, 0.011, 0.006),
-      new Vector3(0.011, -0.011, 0.006),
-      new Vector3(0.011, 0.011, 0.006)
-    ]
+    badge = [-0.011, 0.011].flatMap(x => [-0.011, 0.011].map(y => new Vector3(x, y, 0.006)))
   for (const axis of [new Vector3(0, 1, 0), new Vector3(1, 0, 0)]) {
     for (const t of [0, 0.25, 0.5, 0.75, 1, 0.75, 0.5, 0.25, 0]) {
       const delta = new Vector3(0.008 * t, 0 - 0.006 * t, 0.004 * t),
@@ -214,6 +209,17 @@ const site = {owner: 'strip', version: 'v1', part: 1, triangle: 0, region: 'clot
     points.set(live.cut.positions)
     assert.equal(sample().kind, 'ready')
   }
+  // The two diagonal edges are exactly perpendicular. A slightly smaller turn still passes.
+  const a = 0.016,
+    b = a * Math.tan(Math.PI / 18000)
+  points.set([0, 0, 0, a, a, 0, -a, a, 0], 9)
+  assert.equal(sample().kind, 'ready')
+  points.set([0, 0, 0, -a, a, 0, -a, -a, 0], 9)
+  assert.equal(sample().kind, 'unavailable')
+  points.set(live.cut.positions)
+  assert.equal(sample().kind, 'ready')
+  points.set([0, 0, 0, b, a, 0, -a, b, 0], 9)
+  assert.equal(sample().kind, 'ready')
   live.cut.indices[4] = 3
   assert.equal(sample().kind, 'unavailable')
 }

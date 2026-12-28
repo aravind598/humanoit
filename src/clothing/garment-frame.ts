@@ -146,21 +146,15 @@ const owns = (geometry: unknown, positions: Points, indices: Points): boolean =>
   // Never take caller-supplied pose buffers. Check that the solved cut still owns the displayed mesh.
   current = (live: Live, site: Face, resolve: Outfit): boolean => {
     const {item, cut, mesh, positions, group} = live,
-      {version, items} = resolve()
-    if (
-      !(mesh instanceof Mesh) ||
-      mesh.parent !== group ||
-      version !== site.version ||
-      item.id !== site.owner
-    ) {
-      return false
-    }
-    const matches = items.filter(o => o.id === site.owner),
-      geometry: unknown = mesh.geometry
+      {version, items} = resolve(),
+      matches = items.filter(o => o.id === site.owner)
     return (
+      mesh instanceof Mesh &&
+      mesh.parent === group &&
+      version === site.version &&
       matches.length === 1 &&
       matches.at(0) === item &&
-      owns(geometry, positions, cut.indices) &&
+      owns(mesh.geometry, positions, cut.indices) &&
       positions.length === cut.positions.length
     )
   }
@@ -233,9 +227,9 @@ function reviewFace(read: () => Live | undefined, request: unknown, resolve: Out
     if (!next) {
       return refuse('The moving triangle has no stable frame.')
     }
-    // Reject a flip or a large unsampled jump. An invalid sample never advances the reference.
+    // Allow for roundoff at a quarter turn. An invalid sample never advances the reference.
     const rotation = new Quaternion().setFromRotationMatrix(next)
-    if (previous.angleTo(rotation) >= Math.PI / 2) {
+    if (previous.angleTo(rotation) >= Math.PI / 2 - 1e-12) {
       return refuse('The face turned too far between samples.')
     }
     previous = rotation
