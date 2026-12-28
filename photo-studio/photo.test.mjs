@@ -10,14 +10,17 @@ import {
   Group,
   Mesh,
   MeshBasicMaterial,
+  MeshBasicNodeMaterial,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
   PassNode,
   PerspectiveCamera,
+  PlaneGeometry,
   RenderPipeline,
   Scene,
   Skeleton,
   SkinnedMesh,
+  SphereGeometry,
   Texture,
   Vector3,
   WebGPURenderer
@@ -25,6 +28,8 @@ import {
 import {context} from 'three/tsl'
 import GTAONode from 'three/addons/tsl/display/GTAONode.js'
 import {bindControls, bindLive} from './controls.ts'
+import {dressEyes} from './eye.ts'
+import {eyeFrame, lidMargins} from './eye-lids.ts'
 import {framing} from './framing.js'
 import {addClassicLamps} from './lighting.ts'
 import {bindPortrait, PortraitLook} from './portrait.ts'
@@ -842,6 +847,39 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   assert.deepEqual(new Set(scene.children), new Set(classic))
   assert.deepEqual([stand(), camera.fov, look.active], [2, 31, false])
   assert.throws(() => new PortraitLook(null, scene, camera, studio), TypeError)
+})
+
+await test('only eyeballs with lids around them change material, and get the original back', t => {
+  const globe = new SphereGeometry(0.01309, 32, 16),
+    position = globe.getAttribute('position'),
+    uv = globe.getAttribute('uv')
+  for (let at = 0; at < uv.count; at += 1) {
+    uv.setXY(at, position.getX(at) / 0.02618 + 0.5, position.getY(at) / 0.02618 + 0.5)
+  }
+  const original = new MeshStandardMaterial({name: 'Cornea and iris'}),
+    eye = new Mesh(globe, original),
+    skin = new MeshStandardMaterial({name: 'Character surface'}),
+    lids = [0.012, -0.012].map(
+      height => new Mesh(new PlaneGeometry(0.04, 0.016).translate(0, height, 0.014), skin)
+    ),
+    scene = new Scene().add(eye)
+  dressEyes(scene)()
+  assert.equal(eye.material, original)
+  scene.add(...lids)
+  const freed = t.mock.method(MeshBasicNodeMaterial.prototype, 'dispose')
+  const restore = dressEyes(scene)
+  assert.ok(eye.material !== original && lids[0]?.material === skin)
+  assert.ok(Object.hasOwn(Reflect.getPrototypeOf(eye.material) ?? {}, 'setupAmbientOcclusion'))
+  const middle = lidMargins(lids, eyeFrame(eye))?.margins[16]
+  assert.ok(middle && Math.abs(middle.x - 4) < 0.01 && Math.abs(middle.y + 4) < 0.01)
+  restore()
+  assert.deepEqual([eye.material === original, freed.mock.callCount()], [true, 1])
+  const broken = Object.defineProperty(original.clone(), 'map', {
+    get: () => assert.fail('broken eye')
+  })
+  scene.add(new Mesh(globe, broken))
+  assert.throws(() => dressEyes(scene), /broken eye/u)
+  assert.equal(eye.material, original)
 })
 
 await test('the portrait box applies and removes the look, and unticks itself when it fails', t => {

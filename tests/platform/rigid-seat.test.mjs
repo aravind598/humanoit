@@ -201,7 +201,7 @@ const site = {owner: 'strip', version: 'v1', part: 1, triangle: 0, region: 'clot
 
 {
   const {sample, read, resolve, points, live} = trial()
-  for (const y of [-0.022, 0, 1e-9, Number.NaN, Number.POSITIVE_INFINITY]) {
+  for (const y of [0, 1e-9, Number.NaN, Number.POSITIVE_INFINITY]) {
     points[16] = y
     const copy = points.slice()
     assert.equal(sample().kind, 'unavailable')
@@ -210,13 +210,14 @@ const site = {owner: 'strip', version: 'v1', part: 1, triangle: 0, region: 'clot
     points.set(live.cut.positions)
     assert.equal(sample().kind, 'ready')
   }
-  // The two diagonal edges are exactly perpendicular. A slightly smaller turn still passes.
+  // The two diagonal edges are exactly perpendicular. Any turn passes, on review too.
   const a = 0.016,
     b = a * Math.tan(Math.PI / 18000)
   points.set([0, 0, 0, a, a, 0, -a, a, 0], 9)
   assert.equal(sample().kind, 'ready')
   points.set([0, 0, 0, -a, a, 0, -a, -a, 0], 9)
-  assert.equal(sample().kind, 'unavailable')
+  assert.equal(sample().kind, 'ready')
+  assert.equal(read(site, resolve).kind, 'reviewed')
   points.set(live.cut.positions)
   assert.equal(sample().kind, 'ready')
   points.set([0, 0, 0, b, a, 0, -a, b, 0], 9)

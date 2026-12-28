@@ -403,6 +403,7 @@ export function clothingWorkspace(ctx){
       if(instance.cloth)layers.push(instance.cloth)
     }
     if(animated)return underLayer(look,items)
+    surfaces.finish(records, frame)
     if(!publication&&!ctx.motion.active&&!running&&!bake&&!dt&&!gestures?.dragging)trimHidden(items)
     shadeOutfit()
     schedule()
@@ -740,6 +741,7 @@ export function clothingWorkspace(ctx){
     stage?.onRender.delete(drawPins)
     stage?.onUpdate.delete(onFrame)
     gestures?.dispose()
+    surfaces.connect(refresh)
     stage=ctx.stage
     if(stage.figure.studio)stage.figure.studio.wornLayers=hairFit.read
     markers??=attr(div('cloth-pins'),{'aria-hidden':true})
