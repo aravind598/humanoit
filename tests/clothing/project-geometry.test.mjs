@@ -180,6 +180,18 @@ test('a project garment binds independently to two moving surfaces after reopeni
   assert.equal(underLayer({},[item]).meshTop,true)
   const layer=createTailored(body,item,{identity:()=>frame})
   layer.update(frame,item,0)
+  // Sample the actual solved mesh. Reopening or disposal must not revive a previous face reader.
+  /** @type {unknown} */
+  const owner = item
+  /** @type {(value: unknown) => value is {readonly id: string}} */
+  const identified = value =>
+    typeof value === 'object' && value !== null && 'id' in value && typeof value.id === 'string'
+  assert.ok(identified(owner))
+  const review = layer.reviewFace(
+    {owner: owner.id, version: 'worn', part: 0, triangle: 0, region: 'fabric', sites: [0, 1, 2]},
+    () => ({version: 'worn', items: [owner]})
+  )
+  assert.ok(review.kind === 'reviewed')
   approx(layer.positions[0],.125)
   approx(layer.positions[3],-.125)
   for(const delta of [.1,-.03,0]){
@@ -198,8 +210,12 @@ test('a project garment binds independently to two moving surfaces after reopeni
   fresh.update(translated,item,0)
   approx(layer.positions[2],.2)
   assert.deepEqual(fresh.positions,layer.positions)
+  const moved = review.sample()
+  assert.ok(moved.kind === 'ready')
+  approx(new Vector3(0.125, 0.07, 0).applyMatrix4(moved.transform).z, 0.2)
   fresh.dispose()
   layer.dispose()
+  assert.equal(review.sample().kind, 'unavailable')
 })
 
 test('rigid suit hardware remains importable and mislabeled garments leave the outfit alone',()=>{

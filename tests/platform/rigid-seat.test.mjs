@@ -1,4 +1,5 @@
-import {Box3, BoxGeometry, BufferAttribute, BufferGeometry, Group, Mesh} from 'three'
+import {garmentFrames} from '../../src/clothing/garment-frame.ts'
+import {Box3, BoxGeometry, BufferAttribute, BufferGeometry, Group, Mesh, Vector3} from 'three'
 import {overlapStatus, reportOverlap, seatSkin} from '../../src/clothing/rigid-seat.ts'
 import assert from 'node:assert/strict'
 import {bodyColliders} from '../../src/clothing/cloth-contact.js'
@@ -27,11 +28,11 @@ const box = {
   frame = {positions: Float32Array.from(corners.array)},
   hull = {triangles: Uint32Array.from({length: corners.count}, (unused, index) => index)},
   // A layer showing a copy of the coordinates, and that copy.
-  /** @type {(coords: ArrayLike<number>) => {group: Group, points: Float32Array}} */
+  /** @type {(coords: ArrayLike<number>) => {group: Group, points: Float32Array, geometry: BufferGeometry}} */
   layerOf = coords => {
     const points = Float32Array.from(coords),
       geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(points, 3))
-    return {group: new Group().add(new Mesh(geometry)), points}
+    return {group: new Group().add(new Mesh(geometry)), points, geometry}
   },
   overlaps = {
     eighteen: 0.018,
@@ -94,3 +95,148 @@ assert.deepEqual(
   ['select', 'pull', 'pin'].map(tool => Boolean(supportsTool(prop, tool))),
   [true, false, false]
 )
+
+// One approved face on the second part. A matching display name cannot authorize another owner.
+const site = {owner: 'strip', version: 'v1', part: 1, triangle: 0, region: 'cloth', sites: [0, 1, 2]},
+  trial = () => {
+    const part = {region: 'cloth', positions: [0, 0, 0, 22, 0, 0, 0, 22, 0], indices: [0, 1, 2]},
+      item = {
+        id: site.owner,
+        type: 'projectGarment',
+        geometry: {version: 1, parts: [globalThis.structuredClone(part), part]},
+        regions: {cloth: {fit: {scale: 100}, material: {color: 'blue'}}}
+      },
+      cut = {
+        positions: Float32Array.from([...part.positions, ...part.positions], v => 0.001 * v),
+        indices: Uint32Array.of(0, 1, 2, 3, 4, 5),
+        regions: Array.from({length: 6}, () => 'cloth')
+      },
+      {group, points, geometry} = layerOf(cut.positions),
+      mesh = group.children.at(0),
+      live = {item, cut, group, mesh, positions: points},
+      outfit = {items: [item], version: site.version},
+      reader = garmentFrames(() => live.item),
+      read = reader.review,
+      resolve = () => outfit
+    assert.ok(mesh instanceof Mesh)
+    geometry.setIndex(new BufferAttribute(cut.indices, 1))
+    reader.connect(group, mesh, cut, points)
+    const result = read(site, resolve)
+    assert.ok(result.kind === 'reviewed')
+    return {live, outfit, read, resolve, sample: result.sample, points, geometry}
+  }
+
+{
+  const {sample, points, live} = trial()
+  assert.equal(sample().kind, 'ready')
+  points.set([0.01, 0.02, 0.03, 0.01, 0.02, 0.03, 0.01, 0.04, 0.03], 9)
+  assert.equal(sample().kind, 'unavailable')
+  points.set([0.01, 0.02, 0.03, 0.03, 0.02, 0.03, 0.01, 0.04, 0.03], 9)
+  const moved = sample()
+  assert.ok(moved.kind === 'ready')
+  const origin = new Vector3().applyMatrix4(moved.transform)
+  assert.ok(origin.distanceTo(new Vector3(0.01, 0.02, 0.03)) < 1e-7)
+  assert.equal(moved.transform.determinant(), 1)
+  live.item.regions.cloth.material.color = 'red'
+  assert.equal(sample().kind, 'ready')
+  live.item.regions.cloth.fit.scale = 90
+  assert.equal(sample().kind, 'unavailable')
+}
+
+{
+  const {read, resolve} = trial()
+  for (const bad of [
+    {part: -1},
+    {part: 2},
+    {triangle: 2},
+    {owner: 'copy'},
+    {version: 'stale'},
+    {region: 'other'},
+    {sites: [0, 0, 1]},
+    {sites: [0, 2, 1]},
+    {sites: [0, 1, 3]},
+    {sites: [0, 1, 1.5]},
+    {sites: [0, 1]}
+  ]) {
+    assert.equal(read({...site, ...bad}, resolve).kind, 'unavailable')
+  }
+}
+
+// A moving, shearing triangle carries an offset square. All four corners have known rigid targets.
+{
+  const {sample, points, live} = trial(),
+    before = globalThis.structuredClone(live.item),
+    badge = [
+      new Vector3(-0.011, -0.011, 0.006),
+      new Vector3(-0.011, 0.011, 0.006),
+      new Vector3(0.011, -0.011, 0.006),
+      new Vector3(0.011, 0.011, 0.006)
+    ]
+  for (const axis of [new Vector3(0, 1, 0), new Vector3(1, 0, 0)]) {
+    for (const t of [0, 0.25, 0.5, 0.75, 1, 0.75, 0.5, 0.25, 0]) {
+      const delta = new Vector3(0.008 * t, 0 - 0.006 * t, 0.004 * t),
+        angle = (t * Math.PI) / 3,
+        a = new Vector3(0.022 + 0.006 * t, 0, 0).applyAxisAngle(axis, angle).add(delta),
+        b = new Vector3(0.003 * t, 0.022 + 0.005 * t, 0).applyAxisAngle(axis, angle).add(delta)
+      points.set([...delta, ...a, ...b], 9)
+      const pose = sample()
+      assert.ok(pose.kind === 'ready')
+      const moved = []
+      for (const p of badge) {
+        moved.push(p.clone().applyMatrix4(pose.transform))
+      }
+      for (const [i, p] of badge.entries()) {
+        const actual = moved.at(i)
+        assert.ok(actual)
+        assert.ok(actual.distanceTo(p.clone().applyAxisAngle(axis, angle).add(delta)) < 0.0001)
+        for (let j = i + 1; j < badge.length; j += 1) {
+          const other = moved.at(j),
+            q = badge.at(j)
+          assert.ok(other && q)
+          assert.ok(Math.abs(actual.distanceTo(other) / p.distanceTo(q) - 1) <= 0.01)
+        }
+      }
+    }
+  }
+  assert.deepEqual(live.item, before)
+  assert.deepEqual(points, live.cut.positions)
+}
+
+{
+  const {sample, read, resolve, points, live} = trial()
+  for (const y of [-0.022, 0, 1e-9, Number.NaN, Number.POSITIVE_INFINITY]) {
+    points[16] = y
+    const copy = points.slice()
+    assert.equal(sample().kind, 'unavailable')
+    assert.equal(read(site, resolve).kind, 'unavailable')
+    assert.deepEqual(points, copy)
+    points.set(live.cut.positions)
+    assert.equal(sample().kind, 'ready')
+  }
+  live.cut.indices[4] = 3
+  assert.equal(sample().kind, 'unavailable')
+}
+{
+  const {sample, live, outfit, points, geometry} = trial()
+  outfit.items.push(live.item)
+  assert.equal(sample().kind, 'unavailable')
+  outfit.items.length = 0
+  assert.equal(sample().kind, 'unavailable')
+  outfit.items.push(globalThis.structuredClone(live.item))
+  assert.equal(sample().kind, 'unavailable')
+  outfit.items[0] = live.item
+  outfit.version = 'v2'
+  assert.equal(sample().kind, 'unavailable')
+  outfit.version = site.version
+  geometry.setAttribute('position', new BufferAttribute(points.slice(), 3))
+  assert.equal(sample().kind, 'unavailable')
+  geometry.setAttribute('position', new BufferAttribute(points, 3))
+  assert.equal(sample().kind, 'ready')
+  const part = live.item.geometry.parts.at(0)
+  assert.ok(part)
+  part.positions[0] = 1
+  assert.equal(sample().kind, 'unavailable')
+  part.positions[0] = 0
+  live.group.clear()
+  assert.equal(sample().kind, 'unavailable')
+}
