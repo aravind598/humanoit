@@ -65,7 +65,7 @@ function directional(color: string, power: number, offset: Readonly<Vector3>): D
   return light
 }
 
-// The key, which casts the shadow, comes first.
+// The key comes first. It and the lamps behind the subject cast shadows.
 function studioLamps(): readonly [DirectionalLight, ...(DirectionalLight | HemisphereLight)[]] {
   const rest = others.map(({color, power, x, y, z}) =>
     directional(color, power, new Vector3(x, y, z).applyAxisAngle(upAxis, radians(turn)))
@@ -189,7 +189,8 @@ class PortraitLook {
       scene: this.#scene,
       camera: this.#camera,
       beauty: smoothed,
-      key: lamps[0]
+      key: lamps[0],
+      rear: lamps.filter((lamp: unknown) => lamp instanceof DirectionalLight && lamp.position.z < none)
     })
     const restoreStrands = calmStrands(this.#scene)
     this.#scene.remove(...classic)

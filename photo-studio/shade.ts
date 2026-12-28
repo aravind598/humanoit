@@ -1,4 +1,4 @@
-// The portrait look's soft key shadow and ambient occlusion.
+// The portrait look's soft lamp shadows and ambient occlusion.
 import {
   DirectionalLight,
   Mesh,
@@ -40,6 +40,11 @@ const normalBias = 0.0015
 // The shadowed area reaches past the framed half-height, for blockers just outside the picture.
 const margin = 1.2
 const farthest = 10
+// The least shadowed half-width of a rear lamp, in metres. In a close view the head reaches outside a
+// tighter map, which leaves a straight edge across the nose.
+const rearLeast = 0.2
+// Framing changes under this many metres are rounding noise from orbiting and keep the maps.
+const unmoved = 1e-6
 // Occlusion radius and thickness in metres: nostrils, lips, eyelids and contacts.
 const radius = 0.05
 const thickness = 0.02
@@ -133,47 +138,85 @@ function occlude(beauty: unknown, scene: unknown, camera: unknown): () => void {
   }
 }
 
+interface Placing {
+  readonly offset: Readonly<Vector3>
+  readonly target: Readonly<Vector3>
+  // Half the width of the shadowed square, in metres.
+  readonly side: number
+}
+
+// Gives a lamp the soft shadow. Returns its first position and what moves it with its target,
+// keeping its direction, and redraws its map. Nothing else redraws it: the snapshot stands still
+// while the look is on, and a change to what casts goes through the box, which builds the shading again.
+function softShadow(lamp: unknown): {readonly from: Vector3; readonly place: (placing: Placing) => void} {
+  if (!(lamp instanceof DirectionalLight)) {
+    throw new TypeError('Expected a portrait lamp')
+  }
+  lamp.castShadow = true
+  // In map widths. Three refreshes it from the shadow's radius, in texels, which `place` sets.
+  const spread = reference('radius', 'float', lamp.shadow).setGroup(renderGroup).div(mapSize)
+  Object.assign(lamp.shadow, {filterNode: softFilter(spread), bias, normalBias, autoUpdate: false})
+  lamp.shadow.mapSize.set(mapSize, mapSize)
+  return {
+    from: lamp.position.clone(),
+    place: ({offset, target, side}): void => {
+      lamp.position.copy(target).add(offset)
+      lamp.target.position.copy(target)
+      lamp.target.updateMatrixWorld()
+      lamp.shadow.radius = (softness * mapSize) / (side * 2)
+      const view = lamp.shadow.camera
+      Object.assign(view, {left: -side, right: side, bottom: -side, top: side, far: farthest})
+      view.updateProjectionMatrix()
+      lamp.shadow.needsUpdate = true
+    }
+  }
+}
+
 interface Parts {
   readonly renderer: unknown
   readonly scene: unknown
   readonly camera: unknown
   // Gets the occlusion.
   readonly beauty: unknown
-  // Casts the shadow. Disposing it frees the shadow map.
+  // These cast the shadows. Disposing a lamp frees its shadow map.
   readonly key: unknown
+  // Lamps behind the subject, which would otherwise shine through the head. Their positions are
+  // their offsets from the lit target.
+  readonly rear: readonly unknown[]
 }
 
 interface Shade {
-  // Moves the key with its target, keeping its direction, and fits the shadow map to `reach`
-  // metres around the target.
+  // Moves the lamps with their target, keeping their directions, and fits the shadow maps to `reach`
+  // metres around the target. The maps are redrawn only when the arguments change.
   readonly aim: (offset: Readonly<Vector3>, target: Readonly<Vector3>, reach: number) => void
   readonly release: () => void
 }
 
-function shade({renderer, scene, camera, beauty, key}: Parts): Shade {
-  if (!(renderer instanceof WebGPURenderer) || !(key instanceof DirectionalLight)) {
-    throw new TypeError('Expected the preview renderer and key lamp')
+function shade({renderer, scene, camera, beauty, key, rear}: Parts): Shade {
+  if (!(renderer instanceof WebGPURenderer)) {
+    throw new TypeError('Expected the preview renderer')
   }
+  // Before the occlusion, so that a wrong lamp leaves nothing to release.
+  const front = softShadow(key)
+  const behind = rear.map((lamp: unknown) => softShadow(lamp))
   const {shadowMap} = renderer
   const {enabled} = shadowMap
   const release = occlude(beauty, scene, camera)
   const restore = castShadows(scene)
   shadowMap.enabled = true
-  key.castShadow = true
-  // In map widths. Three refreshes it from the shadow's radius, in texels, which `aim` sets.
-  const spread = reference('radius', 'float', key.shadow).setGroup(renderGroup).div(mapSize)
-  Object.assign(key.shadow, {filterNode: softFilter(spread), bias, normalBias})
-  key.shadow.mapSize.set(mapSize, mapSize)
+  let drawn: readonly number[] = []
   return {
     aim: (offset, target, reach): void => {
-      key.position.copy(target).add(offset)
-      key.target.position.copy(target)
-      key.target.updateMatrixWorld()
+      const next = [...offset, ...target, reach]
+      if (next.every((value, at) => Math.abs(value - (drawn[at] ?? Infinity)) < unmoved)) {
+        return
+      }
+      drawn = next
       const side = reach * margin
-      key.shadow.radius = (softness * mapSize) / (side * 2)
-      const view = key.shadow.camera
-      Object.assign(view, {left: -side, right: side, bottom: -side, top: side, far: farthest})
-      view.updateProjectionMatrix()
+      front.place({offset, target, side})
+      for (const {from, place} of behind) {
+        place({offset: from, target, side: Math.max(side, rearLeast)})
+      }
     },
     release: (): void => {
       shadowMap.enabled = enabled
