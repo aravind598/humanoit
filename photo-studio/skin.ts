@@ -18,7 +18,6 @@ import {
   min,
   mix,
   mx_noise_float,
-  mx_worley_noise_float,
   normalize,
   normalView,
   normalViewGeometry,
@@ -44,8 +43,9 @@ const green = {smooth: 0.25, wrap: 0.07}
 const blue = {smooth: 0.1, wrap: 0.05}
 // The second highlight: its weight, reflectance head on and share of the broad one's roughness.
 const oil = {weight: 0.12, f0: 0.028, sharpness: 0.7}
-// Pore cells and the creases between them, per metre, and their depths in metres.
-const pores = {scale: 1100, depth: 0.000_09}
+// Pores and the creases between them, per metre, and their depths in metres. Plain noise, as cell
+// noise for the pores cost about 5 ms a frame on an integrated GPU.
+const pores = {scale: 1100, depth: 0.000_027}
 const creases = {scale: 520, depth: 0.000_04}
 // Linear radiance where the highlight shoulder starts, and how far above it the output can reach.
 const knee = 0.45
@@ -103,8 +103,7 @@ function relief(): Solid {
   const at = positionLocal.mul(pores.scale)
   const texels = length(fwidth(positionLocal)).mul(pores.scale)
   const fade = float(1).sub(texels.sub(0.35).div(0.65).clamp())
-  const height = mx_worley_noise_float(at)
-    .clamp(0, 0.6)
+  const height = mx_noise_float(at)
     .mul(pores.depth)
     .add(mx_noise_float(positionLocal.mul(creases.scale)).mul(creases.depth))
     .mul(fade)
