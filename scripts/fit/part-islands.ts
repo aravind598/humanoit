@@ -77,20 +77,25 @@ const limits = {islands: 1000, triangle: 3, xyz: 3},
     return islands
   },
   /**
-   * Islands by vertex index. Positions join them only for a surface that would otherwise be refused,
-   * so the IDs of every surface that already lists stay the same.
-   * @param {object} surface - Positions and source-order corners of one primitive.
+   * Islands by vertex index. Positions join them only when asked, or for a surface that would otherwise be
+   * refused, so the IDs of every surface that already lists stay the same.
+   * @param {object} surface - Positions and source-order corners of one primitive, and whether to join.
    * @returns {object} The islands, and whether edge positions joined them.
    */
   surfaceIslands = ({
+    joinEdges = false,
     positions,
     triangles
-  }: Readonly<{positions: Readonly<ArrayLike<number>>; triangles: readonly number[]}>): Readonly<{
+  }: Readonly<{
+    joinEdges?: boolean
+    positions: Readonly<ArrayLike<number>>
+    triangles: readonly number[]
+  }>): Readonly<{
     byPosition: boolean
     islands: readonly (readonly number[])[]
   }> => {
     const indexed = group(triangles)
-    if (indexed.length <= limits.islands) {
+    if (!joinEdges && indexed.length <= limits.islands) {
       return {byPosition: false, islands: indexed}
     }
     return {byPosition: true, islands: findIslands(triangles, weldCorners(positions, triangles))}

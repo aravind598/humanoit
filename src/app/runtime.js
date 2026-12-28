@@ -1,4 +1,5 @@
 import {setFaceIdentity} from './face-recipe.js'
+import {loadedFace,poseNote} from '../dna/unreal59-layout.ts'
 import {settings as groomSettings} from '../hair-studio/curves.js'
 import {bodyPreset,donorsFor} from './studio-presets.js'
 import {applyRecommendedFill,copyPreviewStyle} from './preview-styles.js'
@@ -325,6 +326,8 @@ export function bindRuntime(ctx){
       state.head={...faceSettings(),...result.head}
       delete state.look.animeFace
       state.attachments.face=metadata
+      const unreal=loadedFace(state,result)
+      if(unreal!==null){return unreal}
       return {state,tab:'Face',message:'Face loaded · '+result.name}
     }
     const state=result.state?normalizeProject(result.state,library):project('neutral')
@@ -336,6 +339,8 @@ export function bindRuntime(ctx){
     }
     state.attachments.body=metadata
     for(const slot of slots)if(state.look[slot]==='custom')state.look[slot]='none'
+    const note=poseNote(result)
+    if(note!==null){return {state,tab:'Body',message:note}}
     return {state,tab:'Body',message:result.info.posed?'Posed DNA loaded · scan pose is the bind pose':'Body loaded · '+result.info.lods+' LODs'}
   }
 }

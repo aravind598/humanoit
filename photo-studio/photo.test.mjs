@@ -8,114 +8,237 @@ import {
   Group,
   Mesh,
   MeshBasicMaterial,
+  MeshPhysicalMaterial,
   MeshStandardMaterial,
+  PassNode,
+  PerspectiveCamera,
+  RenderPipeline,
+  Scene,
   Skeleton,
   SkinnedMesh,
-  Texture
+  Texture,
+  Vector3,
+  WebGPURenderer
 } from 'three/webgpu'
+import {bindControls, bindLive} from './controls.ts'
 import {framing} from './framing.js'
+import {addClassicLamps} from './lighting.ts'
+import {bindPortrait, PortraitLook} from './portrait.ts'
+import {reflectionSession} from './reflection-session.js'
 import {lifetime} from './lifetime.js'
 import {releaseScene} from './scene-resources.js'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
-import {photoStudio,showSnapshot} from '../src/app/photo-studio.js'
+import {photoStudio, showSnapshot} from '../src/app/photo-studio.js'
 import {photoRoutes} from './server.mjs'
-import {checkCamera,checkGLB} from './contract.js'
+import {checkCamera, checkGLB} from './contract.js'
 
-test('switching projects during lazy import or editing in place never starts export',async t=>{
-  const events=new EventTarget()
-  globalThis.window=events
-  t.after(()=>{delete globalThis.window})
-  const state={name:'first'},origin={}
-  const ctx={s:state,origin,snapshot:()=>ctx.s,task:()=>assert.fail('stale request')}
-  for(const change of [()=>{ctx.s={...state}},()=>{ctx.s=state;ctx.origin={}},()=>{ctx.origin=origin;state.name='edit'}]){
-    const fingerprint=JSON.stringify(state)
-    const pending=Promise.resolve().then(()=>photoStudio(ctx,state,origin,fingerprint))
+await test('switching projects during lazy import or editing in place never starts export', async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', {configurable: true, value: new EventTarget()})
+  t.after(() => {
+    if (previous) {
+      Object.defineProperty(globalThis, 'window', previous)
+    } else {
+      Reflect.deleteProperty(globalThis, 'window')
+    }
+  })
+
+  const state = {name: 'first'},
+    origin = {},
+    ctx = {s: state, origin, snapshot: () => ctx.s, task: () => assert.fail('stale request')}
+
+  const launch = async () => {
+    const fingerprint = JSON.stringify(state)
+    // Leave one microtask for the project to change before the lazy import resolves.
+    await Promise.resolve()
+    await photoStudio(ctx, state, origin, fingerprint)
+  }
+  /** @type {(change: () => void) => Promise<void>} */
+  const check = async change => {
+    const pending = launch()
     change()
     await pending
   }
+  await check(() => {
+    ctx.s = {...state}
+  })
+  await check(() => {
+    ctx.s = state
+    ctx.origin = {}
+  })
+  await check(() => {
+    ctx.origin = origin
+    state.name = 'edit'
+  })
 })
-for(const stage of ['renderer.init','parseAsync','setScene']){
-  test('close before '+stage+' resolves releases late resources exactly once',async()=>{
-    const owner=lifetime(),calls=[]
-    owner.own(()=>calls.push('early'))
-    const pending=Promise.resolve().then(()=>owner.own(()=>calls.push(stage)))
+
+/** @type {(stage: string) => Promise<void>} */
+const checkLateRelease = async stage => {
+  await test(`close before ${stage} resolves releases late resources exactly once`, async () => {
+    const owner = lifetime()
+    /** @type {string[]} */
+    const calls = []
+    owner.own(() => {
+      calls.push('early')
+    })
+    const pending = Promise.resolve().then(() =>
+      owner.own(() => {
+        calls.push(stage)
+      })
+    )
     owner.close()
-    assert.equal(await pending,false)
+    assert.equal(await pending, false)
     owner.close()
-    assert.deepEqual(calls,['early',stage])
+    assert.deepEqual(calls, ['early', stage])
   })
 }
-test('exclude backdrop and floor, use material eye landmarks, reject empty scenes',()=>{
-  const root=new Group()
-  function add(name,size,y){
-    const mesh=new Mesh(new BoxGeometry(...size),new MeshBasicMaterial({name}))
-    mesh.position.y=y
-    root.add(mesh)
-  }
-  add('set',[8,5,.01],2.5)
-  add('floor',[8,.01,8],0)
-  const ground=new Group()
-  ground.name='Ground_Plane'
-  ground.add(new Mesh(new BoxGeometry(50,1,50)))
+await checkLateRelease('renderer.init')
+await checkLateRelease('parseAsync')
+await checkLateRelease('setScene')
+
+await test('exclude backdrop and floor, use material eye landmarks, reject empty scenes', () => {
+  const root = new Group(),
+    /** @type {(name: string, size: readonly [number, number, number], y: number) => void} */
+    add = (name, size, y) => {
+      const mesh = new Mesh(new BoxGeometry(...size), new MeshBasicMaterial({name}))
+      mesh.position.y = y
+      root.add(mesh)
+    }
+  add('set', [8, 5, 0.01], 2.5)
+  add('floor', [8, 0.01, 8], 0)
+  const ground = new Group()
+  ground.name = 'Ground_Plane'
+  ground.add(new Mesh(new BoxGeometry(50, 1, 50)))
   root.add(ground)
-  assert.throws(()=>framing(root))
-  add('skin',[.4,1.8,.25],.9)
-  add('sclera',[.08,.01,.01],1.63)
-  const {head,size}=framing(root)
-  assert.ok(Math.abs(head.y-1.63)<.001&&Math.abs(size.y-1.8)<.001)
+  assert.throws(() => framing(root))
+
+  add('skin', [0.4, 1.8, 0.25], 0.9)
+  // Without eye landmarks the fallback follows the subject in world space.
+  root.position.set(3, 2, -4)
+  const fallback = framing(root)
+  assert.equal(fallback.head.x, 3)
+  assert.equal(fallback.head.z, -4)
+  assert.ok(Math.abs(fallback.head.y - (3.8 - 0.086 * 1.8)) < 0.001)
+
+  root.position.set(0, 0, 0)
+  add('sclera', [0.08, 0.01, 0.01], 1.63)
+  const {head, size} = framing(root)
+  assert.ok(Math.abs(head.y - 1.63) < 0.001 && Math.abs(size.y - 1.8) < 0.001)
 })
-const view={position:[0,1,2],target:[0,1,0],size:512}
-function binary(extra={}){
-  const json=JSON.stringify({asset:{version:'2.0'},buffers:[{byteLength:4}],bufferViews:[{buffer:0,byteLength:4}],meshes:[{}],...extra})
-  const end=20+Math.ceil(json.length/4)*4
-  const b=Buffer.alloc(end+12,32)
-  ;[0x46546c67,2,b.length,end-20,0x4e4f534a].forEach((n,i)=>b.writeUInt32LE(n,i*4))
-  b.write(json,20)
-  b.writeUInt32LE(4,end)
-  b.writeUInt32LE(0x004e4942,end+4)
-  return b
+const camera = {position: [0, 1, 2], target: [0, 1, 0], size: 512}
+
+/**
+ * @param {Readonly<Record<string, unknown>>} [extra] - Synthetic GLB overrides.
+ * @returns {Buffer<ArrayBuffer>} A self-contained buffer with a padded JSON chunk and four data bytes.
+ */
+function binary(extra = {}) {
+  const json = JSON.stringify({
+    asset: {version: '2.0'},
+    buffers: [{byteLength: 4}],
+    bufferViews: [{buffer: 0, byteLength: 4}],
+    meshes: [{}],
+    ...extra
+  })
+  const end = 20 + Math.ceil(json.length / 4) * 4
+  const bytes = globalThis.Buffer.alloc(end + 12, 32)
+  const header = [0x4654_6c67, 2, bytes.length, end - 20, 0x4e4f_534a]
+  for (const [index, value] of header.entries()) {
+    bytes.writeUInt32LE(value, index * 4)
+  }
+  bytes.write(json, 20)
+  bytes.writeUInt32LE(4, end)
+  bytes.writeUInt32LE(0x004e_4942, end + 4)
+  return bytes
 }
-test('reject malformed, external and animated snapshots and arbitrary output settings',()=>{
+await test('reject malformed, external and animated snapshots and arbitrary output settings', () => {
   checkGLB(binary())
-  for(const b of [binary().subarray(1),binary({images:[{uri:'file:///image.png'}]}),binary({animations:[{}]}),
-    binary({bufferViews:[{buffer:0,byteLength:20}]})])assert.throws(()=>checkGLB(b))
-  for(const extra of [{size:4096},{path:'out.png'},{target:view.position},{target:[21,0,0]}])
-    assert.throws(()=>checkCamera({...view,...extra}))
-  assert.throws(()=>photoRoutes({host:'localhost',blender:'relative'}))
+  for (const bytes of [
+    binary().subarray(1),
+    binary({images: [{uri: 'file:///image.png'}]}),
+    binary({animations: [{}]}),
+    binary({bufferViews: [{buffer: 0, byteLength: 20}]})
+  ]) {
+    assert.throws(() => {
+      checkGLB(bytes)
+    })
+  }
+  for (const extra of [{size: 4096}, {path: 'out.png'}, {target: camera.position}, {target: [21, 0, 0]}]) {
+    assert.throws(() => checkCamera({...camera, ...extra}))
+  }
+  assert.throws(() => photoRoutes({host: 'localhost', blender: 'relative'}))
 })
-test('local worker is optional, origin and key bound, serialized and cancellable',async t=>{
-  let route
-  const server=createServer((req,res)=>route(req,res,()=>res.end()))
-  server.listen(0,'127.0.0.1')
-  await once(server,'listening')
-  t.after(()=>{server.closeAllConnections();server.close()})
-  const host='127.0.0.1:'+server.address().port,origin='http://'+host,url=origin+'/__photo/'
-  const headers={origin,'sec-fetch-site':'same-origin','sec-fetch-dest':'iframe','content-type':'model/gltf-binary','x-view':JSON.stringify(view)}
-  const post=(body=binary(),signal,path='render')=>fetch(url+path,{method:'POST',headers,body,signal})
-  route=photoRoutes({host})
-  assert.equal((await post()).status,404)
-  const started=Promise.withResolvers(),stopped=Promise.withResolvers()
-  route=photoRoutes({host,blender:process.execPath,worker:async(b,data,v,signal)=>{
-    started.resolve()
-    await once(signal,'abort')
-    stopped.resolve()
-  }})
-  assert.equal((await post()).status,403)
-  const html=await (await fetch(url,{headers})).text()
-  headers['x-photo']=html.match(/data-key="([0-9a-f]+)"/)[1]
-  headers.origin='http://localhost'
-  assert.equal((await post()).status,403)
-  headers.origin=origin
-  assert.equal((await post(binary(),undefined,'render?path=x')).status,404)
-  assert.equal((await post(binary({images:[{uri:'x'}]}))).status,400)
-  assert.equal((await post(Buffer.alloc(2))).status,413)
-  const controller=new AbortController()
-  const pending=post(binary(),controller.signal)
-  await started.promise
-  assert.equal((await post()).status,409)
+await test('local worker is optional, origin and key bound, serialized and cancellable', async t => {
+  const server = createServer()
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address !== null && typeof address !== 'string')
+  const host = `127.0.0.1:${address.port}`,
+    origin = `http://${host}`,
+    url = `${origin}/__photo/`
+  let route = photoRoutes({host, blender: undefined})
+  /** @typedef {Readonly<Pick<import('node:http').ServerResponse, 'end' | 'destroy'>>} Reply */
+  /** @type {(request: Readonly<Pick<import('node:http').IncomingMessage, 'method' | 'url'>>, response: Reply) => void} */
+  const handle = (request, response) => {
+    route(request, response, () => {
+      response.end()
+    }).catch(() => {
+      response.destroy()
+    })
+  }
+  server.on('request', handle)
+
+  /** @type {Record<string, string>} */
+  const headers = {
+    origin,
+    'sec-fetch-site': 'same-origin',
+    'sec-fetch-dest': 'iframe',
+    'content-type': 'model/gltf-binary',
+    'x-view': JSON.stringify(camera)
+  }
+  /** @typedef {{readonly body?: Readonly<ArrayBuffer>, readonly signal?: Readonly<AbortSignal>, readonly path?: string}} RenderRequest */
+  /** @type {(options?: RenderRequest) => Promise<number>} */
+  const post = async ({body = binary().buffer, signal = null, path = 'render'} = {}) => {
+    const response = await globalThis.fetch(url + path, {method: 'POST', headers, body, signal})
+    return response.status
+  }
+  assert.equal(await post(), 404)
+
+  const events = new EventTarget()
+  const started = once(events, 'started')
+  const stopped = once(events, 'stopped')
+  /** @type {(blender: string, bytes: unknown, view: unknown, signal: Readonly<AbortSignal>) => Promise<Buffer<ArrayBuffer>>} */
+  const worker = async (_blender, _bytes, _view, signal) => {
+    events.dispatchEvent(new Event('started'))
+    await once(signal, 'abort')
+    events.dispatchEvent(new Event('stopped'))
+    return globalThis.Buffer.alloc(0)
+  }
+  route = photoRoutes({host, blender: globalThis.process.execPath, worker})
+  assert.equal(await post(), 403)
+  const response = await globalThis.fetch(url, {headers})
+  const html = await response.text()
+  const key = /data-key="([0-9a-f]+)"/u.exec(html)?.[1]
+  assert.ok(key !== undefined)
+  headers['x-photo'] = key
+  headers.origin = 'http://localhost'
+  assert.equal(await post(), 403)
+  headers.origin = origin
+  assert.equal(await post({path: 'render?path=x'}), 404)
+  assert.equal(await post({body: binary({images: [{uri: 'x'}]}).buffer}), 400)
+  assert.equal(await post({body: new ArrayBuffer(2)}), 413)
+
+  const controller = new AbortController()
+  const pending = post({signal: controller.signal})
+  await started
+  assert.equal(await post(), 409)
   controller.abort()
-  await assert.rejects(pending,{name:'AbortError'})
-  await stopped.promise
+  await assert.rejects(pending, {name: 'AbortError'})
+  await stopped
 })
 
 function previewFixture() {
@@ -382,4 +505,349 @@ await test('shared resources from the actual snapshot loader are released once',
   })
   releaseScene(scene)
   assert.deepEqual(calls, ['geometry', 'material'])
+})
+
+await test('closing the preview releases live reflections that are on or still building', async t => {
+  class Element extends EventTarget {
+    hidden = true
+    disabled = false
+    checked = true
+    textContent = ''
+  }
+  /** @type {Map<string, Element>} */
+  const elements = new Map()
+  /** @param {string} selector - Control. */
+  const find = selector => {
+    const element = elements.get(selector) ?? new Element()
+    elements.set(selector, element)
+    return element
+  }
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'document', {configurable: true, value: {querySelector: find}})
+  t.after(() => {
+    if (previous) {
+      Object.defineProperty(globalThis, 'document', previous)
+    } else {
+      Reflect.deleteProperty(globalThis, 'document')
+    }
+  })
+  const root = new Group()
+  root.add(new Mesh(new BoxGeometry()))
+  let disposals = 0
+  const history = {resetHistory: () => history}
+  const effect = {
+    ssr: history,
+    hybrid: history,
+    render: () => history,
+    dispose: () => {
+      disposals += 1
+    }
+  }
+  const settle = async () => {
+    await new Promise(resolve => {
+      globalThis.setImmediate(resolve)
+    })
+  }
+  /** @param {Readonly<Promise<unknown>>} built - When the effect is ready. */
+  const open = async built => {
+    const resources = lifetime(),
+      live = reflectionSession(),
+      state = {px: 512, revision: 0, building: false, disposed: false}
+    bindLive({
+      state: () => state,
+      update: patch => {
+        Object.assign(state, patch)
+      },
+      own: release => resources.own(release),
+      change: () => {
+        state.revision += 1
+      },
+      live,
+      adapter: {
+        buildEffect: async () => {
+          await built
+          return effect
+        }
+      },
+      renderer: null,
+      scene: null,
+      root,
+      tracer: {
+        idle: async () => {
+          await Promise.resolve()
+        }
+      },
+      key: ''
+    })
+    find('#live').dispatchEvent(new Event('change'))
+    await settle()
+    return resources
+  }
+  const on = await open(Promise.resolve())
+  on.close()
+  assert.equal(disposals, 1)
+  /** @type {((value: boolean) => void)[]} */
+  const gates = []
+  const building = await open(
+    new Promise(resolve => {
+      gates.push(resolve)
+    })
+  )
+  building.close()
+  for (const gate of gates) {
+    gate(true)
+  }
+  await settle()
+  assert.equal(disposals, 2)
+})
+
+await test('preview controls move the view, block a second still and drop a cancelled one', async t => {
+  class Element extends EventTarget {
+    hidden = false
+    disabled = false
+    checked = false
+    textContent = ''
+    value = '1024'
+    matches() {
+      return false
+    }
+    setPointerCapture() {
+      this.textContent = 'captured'
+    }
+    click() {
+      this.textContent = 'clicked'
+    }
+    toDataURL() {
+      return this.value
+    }
+  }
+  /** @type {Map<string, Element>} */
+  const elements = new Map()
+  /** @param {string} selector - Control. */
+  const find = selector => {
+    const element = elements.get(selector) ?? new Element()
+    elements.set(selector, element)
+    return element
+  }
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const value = {querySelector: find, createElement: find}
+  Object.defineProperty(globalThis, 'document', {configurable: true, value})
+  t.after(() => {
+    if (previous) {
+      Object.defineProperty(globalThis, 'document', previous)
+    } else {
+      Reflect.deleteProperty(globalThis, 'document')
+    }
+  })
+  /** @type {((value: boolean) => void)[]} */
+  const gates = []
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    await new Promise(resolve => {
+      gates.push(resolve)
+    })
+    return new globalThis.Response('', {headers: {'Content-Type': 'image/png'}})
+  })
+  const state = {
+    yaw: 1,
+    full: false,
+    moving: false,
+    dirty: false,
+    px: 512,
+    revision: 0,
+    building: false,
+    disposed: false
+  }
+  /** @type {number[]} */
+  const sizes = []
+  let released = 0
+  bindControls({
+    state: () => state,
+    update: patch => {
+      Object.assign(state, patch)
+    },
+    releaseImage: () => {
+      released += 1
+    },
+    change: () => {
+      state.revision += 1
+    },
+    refresh: () => {
+      sizes.push(0)
+    },
+    live: reflectionSession(),
+    tracer: {
+      renderSample: () => {
+        released += 100
+      },
+      resize: px => {
+        sizes.push(px)
+      }
+    },
+    camera: () => ({position: [0, 0, 1], target: [0, 0, 0]}),
+    snapshot: new ArrayBuffer(1),
+    key: 'synthetic'
+  })
+  /** @param {string} selector - Control. @param {string} type - Event. @param {object} [detail] - Pointer fields. */
+  const send = (selector, type, detail) => {
+    find(selector).dispatchEvent(Object.assign(new Event(type), detail))
+  }
+  assert.equal(find('#render').hidden, false)
+  send('#body', 'click')
+  assert.deepEqual([state.full, state.yaw], [true, 0.28])
+  send('#size', 'change')
+  assert.deepEqual([state.px, sizes], [1024, [0, 1024]])
+  send('canvas', 'pointerdown', {pointerId: 1})
+  send('canvas', 'pointermove', {movementX: 100})
+  assert.ok(state.moving && Math.abs(state.yaw - 1.18) < 1e-9)
+  send('canvas', 'lostpointercapture')
+  send('#render', 'click')
+  send('#render', 'click')
+  send('canvas', 'pointerdown', {pointerId: 1})
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(state.moving, false)
+  send('#cancel', 'click')
+  for (const open of gates) {
+    open(true)
+  }
+  await new Promise(resolve => {
+    globalThis.setImmediate(resolve)
+  })
+  assert.ok(!('result' in state))
+  assert.deepEqual([released, state.dirty], [1, true])
+  assert.equal(find('#controls').hidden, false)
+  send('#save', 'click')
+  assert.equal(released, 101)
+})
+
+/** @type {(calls: Readonly<{push: (name: string) => unknown}>) => (name: string) => () => void} */
+const recorder = calls => name => () => {
+  calls.push(name)
+}
+
+await test('the portrait look swaps lamps and lens, stands in for the tracer and restores', t => {
+  // Node has no document, so removing the stub restores the global.
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {createElementNS: () => ({style: {}})}
+  })
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'))
+  const renderer = new WebGPURenderer()
+  /** @type {number[]} */
+  const sizes = []
+  t.mock.method(renderer, 'setSize', (/** @type {number} */ side) => {
+    sizes.push(side)
+  })
+  const freed = t.mock.method(PassNode.prototype, 'dispose')
+  let drawn = 0
+  t.mock.method(RenderPipeline.prototype, 'render', () => {
+    drawn += 1
+  })
+  /** @type {string[]} */
+  const calls = []
+  const record = recorder(calls)
+  const scene = new Scene(),
+    camera = new PerspectiveCamera(31),
+    target = new Vector3(0, 1, 0)
+  addClassicLamps(scene)
+  const classic = [...scene.children]
+  const studio = {present: record('present'), renderSample: record('sample'), resize: record('resize')}
+  const look = new PortraitLook(renderer, scene, camera, studio)
+  const tracer = look.tracer(() => 512)
+  const strands = new MeshPhysicalMaterial({anisotropy: 1}),
+    hair = new Mesh(new BoxGeometry(), strands)
+  scene.add(hair)
+  classic.push(hair)
+  const stand = () => {
+    camera.position.set(0, 1, 2)
+    look.lens(target)
+    return camera.position.z
+  }
+  assert.deepEqual([stand(), look.rest(true, 512), drawn], [2, true, 0])
+  look.present(false, record('move'))
+  tracer.renderSample()
+  tracer.resize(1024)
+  assert.deepEqual(calls.splice(0), ['present', 'sample', 'resize'])
+  look.on()
+  look.on()
+  assert.equal(scene.children.length, 6)
+  const calm = hair.material
+  assert.ok(calm !== strands && calm.anisotropy === 0 && calm.specularIntensity === 0)
+  assert.equal(new Set([...classic, ...scene.children]).size, 9)
+  const back = stand()
+  assert.ok(camera.fov === 20 && back > 3.1 && back < 3.2)
+  look.present(false, record('move'))
+  look.draw(1024)
+  assert.deepEqual([calls, sizes, drawn], [[], [1024], 1])
+  look.off()
+  look.off()
+  assert.ok(hair.material === strands && strands.anisotropy === 1)
+  assert.equal(freed.mock.callCount(), 1)
+  // A draw that throws part way must not leave the renderer set up for the look's pass.
+  t.mock.method(RenderPipeline.prototype, 'render', () => {
+    renderer.outputColorSpace = 'srgb-linear'
+    throw new Error('No shader')
+  })
+  look.on()
+  assert.throws(() => {
+    look.draw(512)
+  })
+  assert.equal(renderer.outputColorSpace, 'srgb')
+  look.off()
+  assert.deepEqual(new Set(scene.children), new Set(classic))
+  assert.deepEqual([stand(), camera.fov, look.active], [2, 31, false])
+  assert.throws(() => new PortraitLook(null, scene, camera, studio), TypeError)
+})
+
+await test('the portrait box applies and removes the look, and unticks itself when it fails', t => {
+  const box = Object.assign(new EventTarget(), {checked: false}),
+    note = {textContent: ''}
+  const advanced = new EventTarget(),
+    live = new EventTarget()
+  const controls = new Map(
+    Object.entries({'#portrait': box, '#job': note, '#advancedRT': advanced, '#live': live})
+  )
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {querySelector: (/** @type {string} */ id) => controls.get(id)}
+  })
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'))
+  /** @type {string[]} */
+  const calls = []
+  const record = recorder(calls)
+  t.mock.method(globalThis.console, 'warn', record('warn'))
+  const owner = lifetime()
+  const look = {on: record('on'), show: record('show'), off: record('off')}
+  bindPortrait(look, {
+    resources: owner,
+    refresh: record('refresh'),
+    tracer: {resize: record('restore')},
+    px: () => 512,
+    change: record('change')
+  })
+  const tick = (/** @type {boolean} */ checked) => {
+    box.checked = checked
+    box.dispatchEvent(new Event('change'))
+  }
+  tick(true)
+  assert.deepEqual(calls.splice(0), ['on', 'change', 'show', 'refresh'])
+  tick(false)
+  assert.deepEqual(calls.splice(0), ['off', 'restore', 'refresh', 'change'])
+  for (const [target, type] of /** @type {const} */ ([
+    [advanced, 'click'],
+    [live, 'change']
+  ])) {
+    tick(true)
+    calls.length = 0
+    target.dispatchEvent(new Event(type))
+    target.dispatchEvent(new Event(type))
+    assert.deepEqual([box.checked, calls.splice(0)], [false, ['off', 'restore', 'refresh', 'change']])
+  }
+  t.mock.method(look, 'show', () => {
+    throw new Error('No shader')
+  })
+  tick(true)
+  assert.deepEqual(calls.splice(0), ['on', 'change', 'warn', 'off', 'restore', 'refresh', 'change'])
+  assert.deepEqual([box.checked, note.textContent], [false, 'Portrait look unavailable.'])
+  owner.close()
+  assert.deepEqual(calls, ['off'])
 })

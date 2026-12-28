@@ -32,6 +32,7 @@ export const destructiveTools = {
   humanoit_open_panel: false,
   humanoit_open_project: false,
   humanoit_paint_face_hair: true,
+  humanoit_redo_edit: true,
   humanoit_remove_garment: true,
   humanoit_restore_layer: true,
   humanoit_save_project: true,

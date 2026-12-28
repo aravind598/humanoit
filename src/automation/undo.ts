@@ -1,10 +1,11 @@
 /*
- * The assistant's own Undo. It takes back one step through the editor's Undo, and only
+ * The assistant's own Undo and Redo. Travel one step through native history, and only
  * when that step is provably the assistant's latest and nothing else has changed since.
  * Anything doubtful is refused with both history lists as they were.
  */
 import {CommandError} from './errors.js'
-import {dropCredit, latestCredit} from './undo-credit.ts'
+import type {Credit} from './undo-credit.ts'
+import {latestCredit, latestRedoCredit, rememberRedo, rememberUndo} from './undo-credit.ts'
 import {poseLocked} from './pose.js'
 import {sameValue} from '../app/snapshots.js'
 
@@ -62,26 +63,31 @@ const isFields = (value: unknown): value is Fields => typeof value === 'object' 
   },
   originOf = (entry: unknown): unknown => (isFields(entry) ? entry['origin'] : undefined),
   snapshotOf = (entry: unknown): unknown => (isFields(entry) ? entry['s'] : undefined),
-  refuse = (editor: Editor, tool: string): void => {
-    const last = latestCredit()
+  requireCredit = (editor: Editor, tool: string, redoing: boolean): Credit => {
+    const redoStep = latestRedoCredit(),
+      last = redoing ? redoStep : latestCredit(),
+      history = redoing ? editor.redo : editor.undo,
+      action = redoing ? 'redo' : 'undo'
     if (
       last === undefined ||
-      last.entry !== editor.undo.at(-1) ||
+      last.entry !== history.at(-1) ||
+      (redoing && redoStep?.undoEntry !== editor.undo.at(-1)) ||
       originOf(last.entry) !== editor.origin ||
-      !same(last.after, editor.checkpoint().s)
+      !same(last.state, editor.checkpoint().s)
     ) {
       throw new CommandError(
-        'The latest change is not one you can undo. Ask the user to use Undo in the editor.'
+        `The latest change is not one you can ${action}. Ask the user to use ${redoing ? 'Redo' : 'Undo'} in the editor.`
       )
     }
     if (last.tool !== tool) {
-      throw new CommandError(`Your latest undoable edit came from ${last.tool}.`)
+      throw new CommandError(`Your latest ${redoing ? 'redoable' : 'undoable'} edit came from ${last.tool}.`)
     }
     if (held(editor)) {
       throw new CommandError(
-        'Stop motion, exit Pattern and foot inspection, release support locks, pins and gaze. A rigged character needs the Undo button.'
+        `Stop motion, exit Pattern and foot inspection, release support locks, pins and gaze. A rigged character needs the ${redoing ? 'Redo' : 'Undo'} button.`
       )
     }
+    return last
   },
   // The editor owns these lists and keeps the same arrays, so refill them in place.
   restore = (list: readonly unknown[], saved: readonly unknown[]): void => {
@@ -91,32 +97,46 @@ const isFields = (value: unknown): value is Fields => typeof value === 'object' 
     const step = latestCredit()
     return step !== undefined && step.entry === editor.undo.at(-1) ? step.tool : null
   },
+  nextRedoTool = (editor: Editor): string | null => {
+    const step = latestRedoCredit()
+    return step !== undefined && step.entry === editor.redo.at(-1) && step.undoEntry === editor.undo.at(-1)
+      ? step.tool
+      : null
+  },
   run = async (
     editor: unknown,
-    _name: unknown,
+    name: unknown,
     input: Readonly<{tool: string}>
-  ): Promise<Readonly<{next: string | null; undone: string}>> => {
+  ): Promise<Readonly<{next: string | null; undone: string} | {next: string | null; redone: string}>> => {
     if (!isEditor(editor)) {
       throw new TypeError('Missing editor history.')
     }
-    refuse(editor, input.tool)
-    const last = latestCredit(),
+    const redoing = name === 'humanoit_redo_edit',
+      action = redoing ? 'Redo' : 'Undo',
+      last = requireCredit(editor, input.tool, redoing),
       redo = [...editor.redo],
-      undo = [...editor.undo]
-    await editor.travel(-1)
-    // Undo reports its own failures on screen, so judge it by what it left behind.
+      undo = [...editor.undo],
+      source = redoing ? editor.redo : editor.undo,
+      destination = redoing ? editor.undo : editor.redo,
+      previous = destination.at(-1)
+    await editor.travel(redoing ? 1 : -1)
+    // Native history reports its own failures on screen; check what it left behind.
     const now = editor.checkpoint().s,
-      // A step Undo cannot tell from the current state is not a failure.
-      untouched = same(last?.after, now) && !same(snapshotOf(last?.entry), now)
+      // A step with an identical target is not a failure if history moves.
+      untouched = same(last.state, now) && !same(snapshotOf(last.entry), now)
     if (untouched) {
       restore(editor.undo, undo)
       restore(editor.redo, redo)
-      throw new CommandError('Could not undo. Nothing changed.')
+      throw new CommandError(`Could not ${action.toLowerCase()}. Nothing changed.`)
     }
-    if (editor.undo.includes(last?.entry)) {
-      throw new CommandError('Undo did not finish. Ask the user to check the editor.')
+    if (source.includes(last.entry) || destination.at(-1) === previous) {
+      throw new CommandError(`${action} did not finish. Ask the user to check the editor.`)
     }
-    dropCredit()
+    if (redoing) {
+      rememberRedo(editor, last)
+      return {next: nextRedoTool(editor), redone: input.tool}
+    }
+    rememberUndo(editor, last)
     return {next: nextTool(editor), undone: input.tool}
   }
 
