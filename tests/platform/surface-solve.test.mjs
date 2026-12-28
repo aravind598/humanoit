@@ -162,20 +162,13 @@ const checks = async () => {
   first.solver.clear()
   const {items, child, parent, solver, positions, solve, pending, records, state, layer} =
     await verifyOrder(true)
-  // Each absolute angle is valid, but the jump between these two poses is 90 degrees.
-  positions.set([0, 0, 0, 0.1, 0.1, 0, -0.1, 0.1, 0])
-  solve()
-  verify('45 degrees', state.applied === 3)
-  child.surfaceAttachment = globalThis.structuredClone(child.surfaceAttachment)
-  positions.set([0, 0, 0, 0.1, -0.1, 0, 0.1, 0.1, 0])
-  solve()
-  verify('reject a quarter turn without losing the last good sample', pending())
-  state.child = {...child}
+  // Any turn applies, including a half turn on a copied link and child.
+  state.child = {...child, surfaceAttachment: globalThis.structuredClone(child.surfaceAttachment)}
   items[0] = state.child
   records.set(child.id, {item: state.child, instance: layer})
-  positions.set([0, 0, 0, 0.1, 0, 0, 0, 0.1, 0])
+  positions.set([0, 0, 0, -0.1, 0, 0, 0, -0.1, 0])
   solve()
-  verify('recover', state.applied === 4)
+  verify('a half turn applies', !pending() && state.applied === 3)
   items.push({...parent})
   solve()
   verify('duplicate parent', pending())

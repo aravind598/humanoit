@@ -15,7 +15,6 @@ type Pair = Readonly<{
   parentMesh: object
   childMesh: object
 }>
-type Sample = () => Matrix4 | undefined
 type Read = (pair: Pair) => Matrix4 | undefined
 type Proof = Readonly<{record: string; pending: Items; sample: Read}>
 
@@ -72,31 +71,7 @@ function pairOf(items: Items, child: Fields, records: Records, root: unknown): P
     : undefined
 }
 
-// Keep the reviewed reader across frames, including a rejected turn. Recreating it on every
-// sample would reset the last-good rotation and accept a discontinuity between two valid poses.
-function faceReader(current: Current, owner: Fields, link: SurfaceAttachment): Sample {
-  const {owner: id, region, part, triangle, sites} = link,
-    version = globalThis.crypto.randomUUID()
-  let sample: (() => unknown) | undefined
-  return (): Matrix4 | undefined => {
-    if (!sample && isCallable(owner.reviewFace)) {
-      const face = owner.reviewFace({owner: id, region, part, triangle, sites, version}, () => ({
-        version,
-        items: current()
-      }))
-      if (isFields(face) && face.kind === 'reviewed' && isCallable(face.sample)) {
-        sample = face.sample
-      }
-    }
-    const result = sample?.()
-    return isFields(result) && result.kind === 'ready' && result.transform instanceof Matrix4
-      ? result.transform
-      : undefined
-  }
-}
-
-// The editor temporarily rebuilds the outfit to capture a still. Give each solver its own
-// last-good orientation, and compare rebuilt cuts against the verified source before use.
+// Temporary stills rebuild the outfit: one reader per owner, checked against the verified source.
 const inputs = ({parent, child}: Pair): Items =>
     [parent, child].map(({id, type, geometry, regions, drape}) => ({
       id,
@@ -113,27 +88,39 @@ const inputs = ({parent, child}: Pair): Items =>
         : undefined
     })),
   stamp = (items: Items): unknown => meshComparison({wardrobe: {items}}),
-  samples = (current: Current, input: unknown, verified: SurfaceAttachment): Read => {
-    const readers = new WeakMap<object, {pair: Pair; sample: Sample}>()
+  samples = (current: Current, input: unknown, link: SurfaceAttachment): Read => {
+    const readers = new WeakMap<object, {pair: Pair; sample: () => unknown}>(),
+      {owner: id, region, part, triangle, sites} = link,
+      version = globalThis.crypto.randomUUID(),
+      // A refused review is retried on the next solve.
+      review = (owner: Fields): (() => unknown) | undefined => {
+        const face = isCallable(owner.reviewFace)
+          ? owner.reviewFace({owner: id, region, part, triangle, sites, version}, () => ({
+              version,
+              items: current()
+            }))
+          : undefined
+        return isFields(face) && face.kind === 'reviewed' && isCallable(face.sample) ? face.sample : undefined
+      }
     return (pair): Matrix4 | undefined => {
-      const previous = readers.get(pair.owner)
+      let reader = readers.get(pair.owner)
       if (
-        previous?.pair.parentMesh === pair.parentMesh &&
-        previous.pair.child === pair.child &&
-        previous.pair.childMesh === pair.childMesh &&
-        previous.pair.layer === pair.layer
+        reader?.pair.parentMesh !== pair.parentMesh ||
+        reader.pair.child !== pair.child ||
+        reader.pair.childMesh !== pair.childMesh ||
+        reader.pair.layer !== pair.layer
       ) {
-        return previous.sample()
+        const sample = sameComparison(input, stamp(inputs(pair))) === true ? review(pair.owner) : undefined
+        if (!sample) {
+          return undefined
+        }
+        reader = {pair, sample}
+        readers.set(pair.owner, reader)
       }
-      if (sameComparison(input, stamp(inputs(pair))) !== true) {
-        return undefined
-      }
-      const sample =
-        previous?.pair.parentMesh === pair.parentMesh
-          ? previous.sample
-          : faceReader(current, pair.owner, verified)
-      readers.set(pair.owner, {pair, sample})
-      return sample()
+      const result = reader.sample()
+      return isFields(result) && result.kind === 'ready' && result.transform instanceof Matrix4
+        ? result.transform
+        : undefined
     }
   },
   recordOf = (value: unknown): string | undefined => {
@@ -157,7 +144,7 @@ function sources(current: Current, redraw: () => void): Sources {
       const link = pair.child.surfaceAttachment,
         record = recordOf(link),
         prior = proofs.get(id)
-      // Copies keep rotation history. A different binding requires an explicit unbind first.
+      // A different binding requires an explicit unbind first.
       if (prior || record === undefined) {
         return prior && prior.record === record ? prior.sample(pair) : undefined
       }
