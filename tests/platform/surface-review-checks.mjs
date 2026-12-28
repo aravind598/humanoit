@@ -229,7 +229,6 @@ const grouped = () => {
     regions = ['a', 'a', 'a', 'b', 'b', 'b', 'a', 'a', 'a']
   garmentFrames(() => item).connect(group, null, {positions, indices, regions}, positions)
   /** @type {unknown} */
-  /** @type {unknown} */
   const picker = Reflect.get(group.userData, 'faceAt')
   verify(
     'a picked face maps back to its authored part',
@@ -249,12 +248,19 @@ const viewport = () => {
     canvas = Object.assign(new globalThis.EventTarget(), {
       parentElement: parent,
       getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100}),
+      tabs: new Set(),
+      setAttribute: () => canvas.tabs.add('tabindex'),
+      removeAttribute: () => canvas.tabs.delete('tabindex'),
       focus: () => undefined
     }),
     camera = new PerspectiveCamera(50, 1, 0.01, 10)
   camera.position.set(0.03, 1.53, 0.5)
   camera.updateMatrixWorld()
-  return {parent, stage: {camera, figure: {group: world.stage.figure.group}, renderer: {domElement: canvas}}}
+  return {
+    canvas,
+    parent,
+    stage: {camera, figure: {group: world.stage.figure.group}, renderer: {domElement: canvas}}
+  }
 }
 
 // The Clothing panel drives the same connector with the face under a real viewport click.
@@ -267,12 +273,11 @@ const panelChecks = async () => {
       remove: () => undefined
     })
   })
-  const keys = new globalThis.EventTarget()
+  const {canvas, parent, stage} = viewport()
   Object.defineProperty(globalThis, 'addEventListener', {
     configurable: true,
-    value: keys.addEventListener.bind(keys)
+    value: canvas.addEventListener.bind(canvas)
   })
-  const {parent, stage} = viewport()
   Object.assign(editor, {stage, dom: {host: parent}})
   // The control props lie on the garment, so only the front one can be hit there.
   let shown = ['other-0', 'cloth', 'badge']
@@ -284,9 +289,13 @@ const panelChecks = async () => {
   if (!panel) {
     throw new Error('the panel needs the editor')
   }
-  /** @type {(type: string, clientX: number) => void} */
-  const send = (type, clientX) => {
-    parent.dispatchEvent(Object.assign(new globalThis.Event(type), {button: 0, clientX, clientY: 50}))
+  /** @type {(target: Readonly<EventTarget>, type: string, fields: object) => void} */
+  const fire = (target, type, fields) => {
+    target.dispatchEvent(Object.assign(new globalThis.Event(type), fields))
+  }
+  /** @type {(type: string, clientX: number, altKey?: boolean) => void} */
+  const send = (type, clientX, altKey = false) => {
+    fire(parent, type, {altKey, button: 0, clientX, clientY: 50})
   }
   /** @type {(clientX: number, to?: number) => void} */
   const click = (clientX, to = clientX) => {
@@ -300,8 +309,15 @@ const panelChecks = async () => {
   click(50)
   verify('only a garment face is accepted', panel.child === 'badge' && said.splice(0).length === 1)
   shown = ['cloth', 'badge']
-  click(50, 90)
+  click(48, 55)
   verify('an orbit drag does not pick', panel.child === 'badge' && !linked() && said.length === 0)
+  // A modified press belongs to the camera, and a held Enter must not pick.
+  send('pointerdown', 50, true)
+  send('pointerup', 50)
+  fire(canvas, 'keydown', {key: 'Enter', repeat: true})
+  verify('a modified click or a held Enter does not pick', panel.child === 'badge')
+  panel.toggle('badge')
+  verify('Cancel returns focus and drops the tab stop', panel.refocus === 'badge' && canvas.tabs.size === 0)
   // Escape or leaving the tab while the sources are hashed must leave the outfit alone.
   /** @type {(leave: () => void) => Promise<void>} */
   const interrupted = async leave => {
@@ -320,7 +336,7 @@ const panelChecks = async () => {
     verify('an interrupted attach writes nothing', !linked() && undo.length === steps)
   }
   await interrupted(() => {
-    keys.dispatchEvent(Object.assign(new globalThis.Event('keydown'), {key: 'Escape'}))
+    fire(canvas, 'keydown', {key: 'Escape'})
   })
   await interrupted(() => {
     editor.tab = 'Body'
@@ -334,6 +350,13 @@ const panelChecks = async () => {
   verify('picking ends after the click', panel.child === undefined)
   const {wardrobe} = editor.s
   editor.s.wardrobe = {...wardrobe, items: wardrobe.items.filter(item => item.id !== 'cloth')}
+  editor.pending = {}
+  await panel.detach('badge')
+  verify('a refused detach keeps no focus request', linked() && panel.refocus === undefined)
+  editor.pending = null
+  solver.preview(records)
+  verify('a temporary preview offers no surface to bind', solver.live(['cloth']) === undefined)
+  solve()
   await panel.detach('badge')
   verify('detach works without the garment', !linked() && undo.length === steps + 2)
 }

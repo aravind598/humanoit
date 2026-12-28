@@ -31,8 +31,9 @@ const panels = new WeakMap<object, AttachPanel>(),
   // A pointer that travels further than this, in CSS pixels, is an orbit or pan drag.
   dragSlack = 4,
   point = z.object({clientX: z.number(), clientY: z.number()}),
-  // A primary-button press. Other buttons keep the camera controls.
-  press = point.extend({button: z.literal(0)}),
+  // A plain primary press. Other buttons and modified drags belong to the camera.
+  off = z.literal(false).optional(),
+  press = point.extend({button: z.literal(0), altKey: off, ctrlKey: off, metaKey: off, shiftKey: off}),
   isEditor = (value: unknown): value is Editor => isFields(value) && isCallable(value.edit),
   call = (target: unknown, name: string, ...args: readonly unknown[]): unknown => {
     const method: unknown = isFields(target) ? target[name] : undefined
@@ -47,8 +48,7 @@ const panels = new WeakMap<object, AttachPanel>(),
   bounds = z.object({left: z.number(), top: z.number(), width: z.number(), height: z.number()}),
   boundsOf = (canvas: unknown): z.infer<typeof bounds> | undefined =>
     bounds.safeParse(call(canvas, 'getBoundingClientRect')).data,
-  // The face under the pointer on the closest worn layer; only project garments publish one. The
-  // decoration being attached is not a target, because it often covers the face it goes on.
+  // Only project garments publish a face. The decoration often covers it, so is not a target.
   faceAt = (editor: Editor, child: string, point: Point): Readonly<{face?: unknown}> | undefined => {
     const camera = isFields(editor.stage) ? editor.stage.camera : undefined,
       rect = boundsOf(canvasOf(editor)),
@@ -96,13 +96,7 @@ function reticle(editor: Editor): Readonly<{at: [number, number]; move: Move; re
   layer.append(marker)
   call(isFields(editor.dom) ? editor.dom.host : undefined, 'append', layer)
   move([0, 0])
-  return {
-    at,
-    move,
-    remove: (): void => {
-      layer.remove()
-    }
-  }
+  return {at, move, remove: layer.remove.bind(layer)}
 }
 
 // Attach and Detach, through the same connector as the assistant tool. While armed, a viewport click
@@ -113,7 +107,7 @@ class AttachPanel {
   public child: string | undefined
   // Settles when the last click has attached or been refused.
   public settled = Promise.resolve()
-  // Set by Detach, so the rebuilt panel takes focus back.
+  // Set when the button with focus is replaced, so the rebuilt panel takes focus back.
   public refocus: string | undefined
   // Ends the listeners and revokes the grant: cancel, or the end of one binding.
   #session = new globalThis.AbortController()
@@ -131,7 +125,7 @@ class AttachPanel {
 
   public toggle(child: string): void {
     if (this.child === child) {
-      this.cancel()
+      this.#dismiss()
     } else {
       this.#arm(child)
     }
@@ -141,21 +135,27 @@ class AttachPanel {
     this.cancel()
     try {
       const {unbindDecoration} = await import('./surface-review.ts')
-      // A click leaves no window for the outfit to go stale, and reading its version would
-      // pack the link, so a broken garment could never be detached.
+      // No outfit version: reading it packs the link, and a broken one could never be detached.
       const grant = new globalThis.AbortController().signal
       this.refocus = child
-      const guard = (): void => {
-        grant.throwIfAborted()
-      }
+      const guard = grant.throwIfAborted.bind(grant)
       unbindDecoration(this.#editor, {child, expected: 'panel', version: () => 'panel', grant, guard})
       call(this.#editor, 'notify', 'Decoration detached.')
     } catch (error) {
+      this.refocus = undefined
       call(this.#editor, 'error', error)
     }
   }
 
+  #dismiss(): void {
+    this.refocus = this.child
+    this.cancel()
+  }
+
   #disarm(): void {
+    if (this.#marker) {
+      call(canvasOf(this.#editor), 'removeAttribute', 'tabindex')
+    }
     this.#marker?.remove()
     this.#marker = undefined
     if (this.child !== undefined) {
@@ -181,14 +181,12 @@ class AttachPanel {
     }
     globalThis.addEventListener('keydown', this.#key, options)
     call(this.#editor, 'panel', true)
-    Reflect.set(canvas, 'tabIndex', 0)
+    call(canvas, 'setAttribute', 'tabindex', '0')
     call(canvas, 'focus')
   }
 
-  // The connector and the version token load on first use, like the assistant's outfit tools.
   async #bind(child: string, picked: unknown, session: Session): Promise<void> {
     const grant = session.signal,
-      // Throws once cancelled, or once the person has moved on while the sources were hashed.
       guard = (): void => {
         grant.throwIfAborted()
         if (this.#editor.tab !== 'Clothing' || this.#editor.comparing === true) {
@@ -205,6 +203,8 @@ class AttachPanel {
       const command = {child, expected: version(), version, grant, guard, face: pickedFace.parse(picked)}
       await bindDecoration(this.#editor, command)
       call(this.#editor, 'notify', 'Decoration attached.')
+      this.refocus = child
+      call(this.#editor, 'panel', true)
     } catch (error) {
       if (!grant.aborted) {
         call(this.#editor, 'error', error)
@@ -223,6 +223,7 @@ class AttachPanel {
     if (hit.face === undefined) {
       call(this.#editor, 'notify', hint)
     } else {
+      this.refocus = child
       this.#disarm()
       this.settled = this.#bind(child, hit.face, this.#session)
     }
@@ -248,8 +249,10 @@ class AttachPanel {
       arrow = arrows[name],
       canvas = canvasOf(this.#editor),
       marker = this.#marker
-    if (name === 'Escape') {
-      this.cancel()
+    if (name === 'Enter' && 'repeat' in event && event.repeat === true) {
+      // A held key must not pick or press the next button.
+    } else if (name === 'Escape') {
+      this.#dismiss()
     } else if (event.target !== canvas || !marker || (!arrow && name !== 'Enter')) {
       return
     } else if (arrow) {
@@ -265,7 +268,6 @@ class AttachPanel {
   }
 }
 
-// The panel actions of one editor, for `surfaceControls` to render.
 function surfaceAttach(editor: unknown): AttachPanel | undefined {
   if (!isEditor(editor)) {
     return undefined
@@ -284,38 +286,34 @@ function surfaceControls(editor: unknown, item: unknown): unknown {
   if (!panel || !isFields(item) || item.type !== 'projectProp' || typeof item.id !== 'string') {
     return false
   }
-  const {id} = item
-  if (item.surfaceAttachment !== undefined) {
-    return button(
-      'Detach from surface',
+  const {id} = item,
+    armed = panel.child === id,
+    linked = item.surfaceAttachment !== undefined,
+    attachLabel = armed ? 'Cancel attach' : 'Attach to surface',
+    control: unknown = button(
+      linked ? 'Detach from surface' : attachLabel,
       async () => {
-        await panel.detach(id)
+        if (linked) {
+          await panel.detach(id)
+        } else {
+          panel.toggle(id)
+        }
       },
-      'X',
+      armed || linked ? 'X' : 'Pin',
       'secondary small'
     )
-  }
-  const armed = panel.child === id,
-    toggle: unknown = button(
-      armed ? 'Cancel attach' : 'Attach to surface',
-      () => {
-        panel.toggle(id)
-      },
-      armed ? 'X' : 'Pin',
-      'secondary small'
-    )
-  pressed(toggle, armed)
   if (panel.refocus === id) {
-    // After the panel is in the document.
     globalThis.queueMicrotask(() => {
       panel.refocus = undefined
-      call(toggle, 'focus')
+      call(control, 'focus')
     })
   }
-  if (isFields(toggle)) {
-    Reflect.set(toggle, 'disabled', item.visible === false)
+  if (linked || !isFields(control)) {
+    return control
   }
-  return div('stack', toggle, armed && attr(info(hint), {role: 'status'}))
+  pressed(control, armed)
+  Reflect.set(control, 'disabled', item.visible === false)
+  return div('stack', control, armed && attr(info(hint), {role: 'status'}))
 }
 
 export {picking, surfaceAttach, surfaceControls}

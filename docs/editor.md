@@ -188,6 +188,8 @@ To match a photo, work on the fringe separately or keep a style in your projects
 
 To preview a local animation, choose **Import GLB, FBX or bake**. GLB and FBX clips can be up to 256 MB (256,000,000 bytes). Larger clips leave playback undisturbed. A pending import is discarded when you use Stop or <kbd>Esc</kbd>, switch projects, choose a pose, or keep a frame. Once you have chosen its file, it is also discarded by a newer file or by starting other playback. Changing pages, editing the same character (including undo and redo) or an assistant garment review keeps it, except for SOMA-X imports, which also need the character and Library page unchanged. Native `.uhmotion` bakes use their existing validation.
 
+To pin a rigid decoration to a garment, see [Attach a decoration](surface-attachment.md).
+
 To make a clip from a sentence, see [Make a motion from a prompt](prompted-motion.md).
 
 **Dynamic** plays a five-second standing loop. Humanoit caches the preview in this browser. Click again to resume it or <kbd>Shift</kbd>-click to compute a fresh loop. Changing the dye can reuse a bake. A change to the fit or baked shading can require a new one.
