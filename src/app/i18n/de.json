@@ -5020,7 +5020,7 @@
   "Expected a valid GLB 2.0 file.": "Eine gültige GLB-2.0-Datei wurde erwartet.",
   "Expected all eight face LODs.": "Alle acht Gesichts-LODs wurden erwartet.",
   "Expected centimetres, degrees and Y-up coordinates.": "Zentimeter, Grad und Y-nach-oben-Koordinaten wurden erwartet.",
-  "Expected MetaHuman body DNA 2.5. Received": "MetaHuman-Körper-DNA 2.5 wurde erwartet. Empfangen",
+  "Expected MetaHuman body DNA 2.5 or 2.8. Received": "MetaHuman-Körper-DNA 2.5 oder 2.8 wurde erwartet. Empfangen",
   "Expression applied to the face": "Ausdruck auf das Gesicht angewendet",
   "External projects open as copies": "Externe Projekte öffnen als Kopien",
   "Extra oil across the forehead and nose.": "Zusätzliches Öl auf Stirn und Nase.",

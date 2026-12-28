@@ -11,6 +11,10 @@ Take one part out of a GLB, wear it, replace it, or split it, rebuild one side a
 - A mask is `{"id":"PART_ID","faces":[0,1]}` with zero-based faces in source order. Pick them in [the part preview](geometry-inspection.md#preview-the-parts) or propose them with a rule. Explode in the preview never changes face numbers.
 - A rigid `projectProp` in a rigged GLB preserves the fitted positions and binds every vertex to its declared joint, including rejoined regions. Export refuses a missing joint rather than guessing nearby skin weights. Fitted garments retain their existing surface binding.
 
+## Limits
+
+A source primitive may hold up to 800,000 vertices and 300,000 triangles, in a GLB up to 128 MiB. A mask may be up to 2 MB. Each output packet, a whole part or one side of a mask, may hold up to 40,000 vertices and 80,000 triangles. For a denser source, follow [work on a dense mesh](../scripts/fit/room.md#work-on-a-dense-mesh): join a working region of up to about 35,000 vertices and wear the rest as separate layers. Nothing is simplified for you.
+
 ## Steps
 
 Run `npm ci` once in the checkout. Keep sources, masks and packets in a private folder outside every checkout.
@@ -33,6 +37,12 @@ node scripts/fit/rigid-parts.mts "$work/model.glb" node:0/primitive:0 PART_ID he
    Clothing and the import command check that the declared image type matches the bytes and the browser can decode the active maps. If a texture fails, re-export that image in the declared format and retry. The previous layer stays selected unless you switched layers while the image was loading.
 4. Read `humanoit_digest_outfit` before and after: only the replaced layer’s digest should differ. Check `fitStatus` in `humanoit_list_outfit`, then look at the seam from several angles and in motion.
 5. `humanoit_save_project` with a new name, then `humanoit_open_project` on that file to confirm it reopens.
+
+## Keep a finish when renaming a region
+
+In a returned `.garment.json`, match each `geometry.parts[i].region` to a key in the same item's `regions` object. Keys are case sensitive. For example, if you rename a region to `patch`, move its finish to `regions.patch`. If another part still uses the old name, keep that entry too. Check the actual faces and print after the change.
+
+Joining or replacing a mesh stops if a part lacks a finish and an unused region carries one. The message gives the first unmatched part index, starting at zero. Correct the key and retry, or remove the unused finish if you want native defaults. Shared regions, `whole`, ordinary imports and reopening an existing project still work.
 
 ## Rebuild a side in Blender
 
@@ -62,7 +72,7 @@ Original converter split packets from different sources or masks are also refuse
 
 - A box cut can zigzag, because it takes whole triangles by their centres. Look at the edge before you rebuild.
 - Flat-shaded meshes repeat every vertex, so a mesh of up to 1,000 islands lists them per face unless you add `--join-edges` to the list command ([#351](https://github.com/aravind598/humanoit/issues/351)). Touching parts then merge, and a mask separates them.
-- A joined curved surface can show a shading line along the cut ([#315](https://github.com/aravind598/humanoit/issues/315)).
+- A joined curved surface can show a shading line along the cut. With the whole surface and equal finishes, join with `--smooth-seam` ([how](../scripts/fit/room.md#join-a-rebuilt-part)). The line stays between different finishes ([#315](https://github.com/aravind598/humanoit/issues/315)).
 
 ## What stays uninspected
 

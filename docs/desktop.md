@@ -20,6 +20,16 @@ The saved skin is prepared again after some updates, such as a changed skin shad
 
 Run `start` again while it is open to get another copy. Each copy is a window with its own settings, drafts and pairings, up to as many as your memory allows, at about 1 GB each. A closed copy's number and settings are used by the next one. The copies share one app, one local server and one graphics process, so a crash of the app or of graphics affects all of them. Extra copies are timed from the moment you run `start`, the first one from app start.
 
+For a copy whose browser storage is never saved, add `-- --memory`:
+
+```sh
+npm --prefix desktop start -- --memory
+```
+
+It works for the first copy and for extra ones. Closing it loses its settings, drafts, browser saves, assistant pairing and the ids of unfinished hair jobs, and the projects folder has to be picked again each time. Only browser storage stays in memory. Projects saved to a folder, exported files, downloaded characters, API keys and the server's own files still reach disk, and Windows may page memory to disk. It is numbered apart from the other copies and writes no launch time to the log.
+
+It does not use the skin `setup` saved. Started on its own, it prepares the full skin with feet and hands again each time: 116 and 140 s on a busy PC, with the editor usable sooner on the plain skin. Started while a saved copy is open, it was done in 4 s. It took about 1.4 GB of memory.
+
 The server takes the first unused port of 5872, 5850 and 5848. Browser storage belongs to an address, so settings saved on one port do not show on another. Set `HUMANOIT_DESKTOP_PORT` to insist on one.
 
 ## What it gains, and what it does not

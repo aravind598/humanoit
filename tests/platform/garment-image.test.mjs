@@ -191,6 +191,47 @@ await test('an unfinished map or garment upload compares stand-ins, not the live
   }
 })
 
+await test('a returned part needs a matching finish, while a plain import keeps native defaults', async () => {
+  const hooks = registerHooks({load: privateTableStub})
+  const [{run}, {versionOf}, {normalizeWardrobe}] = await Promise.all([
+    import('../../src/automation/garment-import.js'),
+    import('../../src/automation/outfit.js'),
+    import('../../src/clothing/wardrobe.js')
+  ]).finally(() => {
+    hooks.deregister()
+  })
+  const id = 'left'
+  const part = {indices: [0, 1, 2], positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], region: 'patch'}
+  const layer = {geometry: {parts: [part], version: one}, id, type: 'projectGarment'}
+  const wardrobe = normalizeWardrobe({items: [layer], selected: id, version: one})
+  const state = {engine: 'epic', look: {}, wardrobe}
+  const before = globalThis.structuredClone(state)
+  /** @typedef {Readonly<{items: readonly unknown[], version: number}>} Worn */
+  /** @type {(write: (target: Readonly<{engine: string, wardrobe: Worn | undefined}>) => void) => void} */
+  const edit = write => {
+    write(state)
+  }
+  const editor = {edit: mock.fn(edit), origin: {}, s: state}
+  /** @type {unknown} */
+  const version = versionOf(editor)
+  const {signal} = new globalThis.AbortController()
+  const options = {guard: mock.fn(), signal}
+  const regions = {patch: {material: {name: 'Patch'}}, privateKey: {material: {colorMap: '@map:99'}}}
+  const text = JSON.stringify({items: [{...layer, regions}], version: one})
+  const chunk = {data: globalThis.btoa(text), final: true, offset: none}
+  const request = {chunk, format: 'garment.json', version}
+  const command = 'humanoit_import_garment'
+  await assert.rejects(run(editor, command, {...request, replace: id}, options), {
+    message:
+      'Check geometry.parts[0].region. Match its key in regions or remove the unused finish, then retry.'
+  })
+  assert.equal(editor.edit.mock.callCount(), none)
+  assert.equal(versionOf(editor), version)
+  assert.deepEqual(state, before)
+  await run(editor, command, request, options)
+  assert.equal(editor.edit.mock.callCount(), one)
+})
+
 await test('a refused garment gets the known reason, never text from the file', async () => {
   const hooks = registerHooks({load: privateTableStub})
   const [{run}, {versionOf}] = await Promise.all([

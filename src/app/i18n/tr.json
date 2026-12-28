@@ -5020,7 +5020,7 @@
   "Expected a valid GLB 2.0 file.": "Geçerli bir GLB 2.0 dosyası bekleniyordu.",
   "Expected all eight face LODs.": "Sekiz yüz LOD'unun tümü bekleniyordu.",
   "Expected centimetres, degrees and Y-up coordinates.": "Santimetre, derece ve Y yukarı koordinatlar bekleniyordu.",
-  "Expected MetaHuman body DNA 2.5. Received": "MetaHuman vücut DNA'sı 2.5 bekleniyordu. Alınan:",
+  "Expected MetaHuman body DNA 2.5 or 2.8. Received": "MetaHuman vücut DNA'sı 2.5 veya 2.8 bekleniyordu. Alınan:",
   "Expression applied to the face": "İfade yüze uygulandı",
   "External projects open as copies": "Harici projeler kopya olarak açılır",
   "Extra oil across the forehead and nose.": "Alın ve burunda fazladan yağ.",

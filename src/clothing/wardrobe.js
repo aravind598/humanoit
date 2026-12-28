@@ -2,6 +2,8 @@
 // to the preview. A missing wardrobe keeps the original Style project intact.
 import {nightDesigns} from './night.js'
 import {checkRigidObject,meshRegions,readProjectGeometry} from './project-geometry.js'
+import {projectObjectFit} from './project-object-fit.ts'
+import {hasSurfaceAttachment,requireUnlinked,wardrobeHasSurfaceAttachment} from './surface-attachment.ts'
 import {normalizeDrape} from './drape.js'
 import {createPattern,normalizePattern,validateGathers} from './pattern.js'
 import {isTextile,materialFields,normalizeMaterial,shaderDefaults} from './shader-settings.js'
@@ -38,7 +40,7 @@ const percent=[0,100]
 export const patternPhysicalRanges={weight:[10,1200],warp:percent,weft:percent,shear:percent,bend:percent,damping:percent}
 const ranges={
   physical:{...patternPhysicalRanges,friction:percent,thickness:[.1,15]},
-  fit:{thickness:[.5,4],roundness:percent,bandShadow:percent,clearance:[0,5],ease:[-50,100],length:[25,250],offset:[0,50],stretch:[25,200],height:percent,tilt:[-18,18],scale:[20,220],turn:[-180,180],inclination:[-15,15]},
+  fit:{thickness:[.5,4],roundness:percent,bandShadow:percent,clearance:[0,5],ease:[-50,100],length:[25,250],offset:[0,50],stretch:[25,200],height:percent,tilt:[-18,18],scale:[...projectObjectFit.scale.bounds],turn:[...projectObjectFit.turn.bounds],inclination:[-15,15]},
   contact:{width:[4,80],ratio:[40,150],stiffness:[0,200],depth:[0,15],bulge:percent,grip:percent,recovery:[0,1000]},
   damage:{threshold:[101,500],rate:[.1,50],hold:[damageHold.min,damageHold.max]}
 }
@@ -76,7 +78,7 @@ function region(name,fabric,{color,opacity,fit={},contact={},damage={}}={}){
 function baseRegions(type,design){
   const {fabric,color}=templates[type]
   if(templates[type].geometry){
-    const fit=type==='projectGarment'?{}:type==='projectShoes'?{scale:100,ease:0,length:100}:{scale:100,turn:0}
+    const fit=type==='projectGarment'?{}:type==='projectShoes'?{scale:100,ease:0,length:100}:{scale:projectObjectFit.scale.initial,turn:projectObjectFit.turn.initial}
     const whole=region('Whole',fabric,{fit,color:'#3c3230'})
     const regions={whole}
     for(const id of meshRegions(design)){
@@ -252,6 +254,9 @@ export function setBaseCoverage(item,value){
   else item.baseCoverage=value
 }
 function buildGarment(type,options,maps){
+  if(hasSurfaceAttachment(options)){
+    throw new Error('Surface attachment imports are not available yet.')
+  }
   if(!read(templates,type))throw Error('Unknown garment type.')
   const template=templates[type]
   let accessory
@@ -297,6 +302,9 @@ function buildGarment(type,options,maps){
   return item
 }
 export function createGarment(type,options={}){
+  if(hasSurfaceAttachment(options)){
+    throw new Error('Surface attachment imports are not available yet.')
+  }
   if(type==='accessory'&&options.accessory===undefined)options={...options,accessory:blankAccessory()}
   return buildGarment(type,options)
 }
@@ -342,6 +350,7 @@ function indexOf(wardrobe,id){
   return i
 }
 export function removeGarment(wardrobe,id=wardrobe.selected){
+  requireUnlinked(wardrobe,id)
   const i=indexOf(wardrobe,id)
   const [removed]=wardrobe.items.splice(i,1)
   if(id===wardrobe.selected)wardrobe.selected=wardrobe.items[i]?.id??wardrobe.items.at(-1)?.id??null
@@ -354,6 +363,7 @@ export function moveGarment(wardrobe,id,index){
   return item
 }
 export function duplicateGarment(wardrobe,id=wardrobe.selected){
+  requireUnlinked(wardrobe,id)
   const i=indexOf(wardrobe,id)
   const item=structuredClone(wardrobe.items[i])
   item.id=newId()
@@ -361,6 +371,7 @@ export function duplicateGarment(wardrobe,id=wardrobe.selected){
   return insert(wardrobe,item,i)
 }
 export function resetGarment(wardrobe,id=wardrobe.selected){
+  requireUnlinked(wardrobe,id)
   const i=indexOf(wardrobe,id),{type,name,side,digit,visible,accessory,geometry}=wardrobe.items[i]
   return wardrobe.items[i]=createGarment(type,{id,name,side,digit,visible,accessory,geometry})
 }
@@ -456,6 +467,10 @@ function textureTable(){
 }
 export function packWardrobe(wardrobe){
   if(wardrobe==null)return undefined
+  // Until the bound archive version and runtime guards are ready, never emit a link in v1/v2.
+  if(wardrobeHasSurfaceAttachment(wardrobe)){
+    throw new Error('Surface attachment packing is not available yet.')
+  }
   const {maps,intern}=textureTable()
   const items=wardrobe.items.map(item=>{
     // Check gather density on hidden layers too, without rebuilding a mesh.

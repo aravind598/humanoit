@@ -5,7 +5,7 @@ import {Box3, Color} from 'three'
 import {checkWardrobeSize} from '../../src/clothing/wardrobe-size.js'
 import {evidenceFolder} from '../trial-review.mjs'
 import {surfaceIslands} from './part-islands.ts'
-import {joinParts} from './part-join.ts'
+import {joinSmooth} from './part-seam.ts'
 import {linearPng} from '../../src/platform/linear-png.js'
 import path from 'node:path'
 import {proposeFaces} from './part-rule.ts'
@@ -44,7 +44,7 @@ const bounds = {
   },
   checkout = path.join(import.meta.dirname, '../..'),
   usage =
-    'Use: source.glb COMPONENT_ID PART_ID to list islands, source.glb COMPONENT_ID PART_OR_ISLAND_ID joint|garment "Label" new.garment.json [mask.json selected|rest], source.glb COMPONENT_ID PART_ID propose RULE_JSON new.mask.json, or rest.garment.json join part.garment.json joint|garment "Label" new.garment.json [whole-before-split.garment.json]. Add --shrink to shrink an oversized texture on export, or --join-edges to a listing to join faces that share an edge position.',
+    'Use: source.glb COMPONENT_ID PART_ID to list islands, source.glb COMPONENT_ID PART_OR_ISLAND_ID joint|garment "Label" new.garment.json [mask.json selected|rest], source.glb COMPONENT_ID PART_ID propose RULE_JSON new.mask.json, or rest.garment.json join part.garment.json joint|garment "Label" new.garment.json [whole-before-split.garment.json]. Add --shrink to shrink an oversized texture on export, --join-edges to a listing to join faces that share an edge position, or --smooth-seam to a join to shade across the cut.',
   command = z.tuple(
     [
       z.string(),
@@ -328,7 +328,8 @@ const bounds = {
     return {faces: islands.find(island => island.id === wanted)?.faces, note}
   },
   typed = globalThis.process.argv.slice(bounds.arguments),
-  words = typed.filter(word => word !== '--shrink' && word !== '--join-edges'),
+  flags = new Set(['--shrink', '--join-edges', ...(typed.includes('join') ? ['--smooth-seam'] : [])]),
+  words = typed.filter(word => !flags.has(word)),
   joinEdges = typed.includes('--join-edges'),
   // When proposing, the label slot holds the rule and the output slot the new mask.
   [source, id, partId, joint, label, output, maskFile, side] = (
@@ -482,12 +483,11 @@ const readPacket = async (file: string): ReturnType<typeof readMesh> => {
       throw new TypeError(usage)
     }
     const [rest, part, whole] = await Promise.all([
-        readPacket(source),
-        readPacket(partId),
-        typeof maskFile === 'string' ? readPacket(maskFile) : undefined
-      ]),
-      {bytes, openEdges, splitIdentity} = joinParts({joint, part, rest, whole}, label)
-    return {bytes, report: `${JSON.stringify({openEdges, splitIdentity})}\n`}
+      readPacket(source),
+      readPacket(partId),
+      typeof maskFile === 'string' ? readPacket(maskFile) : undefined
+    ])
+    return joinSmooth({joint, part, rest, whole}, label, typed.includes('--smooth-seam'))
   }
 
 const result = await (id === 'join' ? joinPackets() : convert())

@@ -1,12 +1,31 @@
 import {BufferAttribute, BufferGeometry} from 'three'
 import {isFields, isRigid} from './rigid-seat.ts'
 
+// A surface attachment follows a deforming garment. The mesh exporters only know joint and skin bindings.
+const requireUnboundProp = (item: unknown): void => {
+  if (isFields(item) && Object.hasOwn(item, 'surfaceAttachment')) {
+    throw new Error('Mesh export cannot preserve a surface attachment. Unbind it before exporting.')
+  }
+}
+
+/** Check the entire wardrobe before filtering hidden layers or taking an export snapshot. */
+function checkSurfaceExport(state: unknown): void {
+  if (isFields(state) && isFields(state.wardrobe) && Array.isArray(state.wardrobe.items)) {
+    const items: readonly unknown[] = state.wardrobe.items
+    for (const item of items) {
+      requireUnboundProp(item)
+    }
+  }
+}
+
 /**
  * Assign a rigid project accessory's exported vertices to its declared body joint.
  * The caller has already transformed the cloned mesh into the exported bind frame.
  * Returns false for other garment kinds, whose existing surface binding still applies.
  */
-export function bindRigidExport(geometry: unknown, owner: unknown, item: unknown, body: unknown): boolean {
+function bindRigidExport(geometry: unknown, owner: unknown, item: unknown, body: unknown): boolean {
+  requireUnboundProp(owner)
+  requireUnboundProp(item)
   if (!isRigid(owner)) {
     return false
   }
@@ -40,3 +59,15 @@ export function bindRigidExport(geometry: unknown, owner: unknown, item: unknown
   geometry.setAttribute('skinWeight', new BufferAttribute(weights, 4))
   return true
 }
+
+/** Guard mesh actions before starting work and again after async work, immediately before delivery. */
+function checkMeshAction(editor: unknown, kind: unknown): void {
+  if (
+    isFields(editor) &&
+    (kind === 'glb' || kind === 'obj' || kind === 'assembly' || kind === 'animation' || kind === 'game')
+  ) {
+    checkSurfaceExport(editor.s)
+  }
+}
+
+export {bindRigidExport, checkMeshAction, checkSurfaceExport}

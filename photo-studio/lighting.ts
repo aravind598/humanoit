@@ -1,4 +1,5 @@
 import {DirectionalLight, RectAreaLight, Scene, Vector3} from 'three/webgpu'
+import {lamps} from './contract.js'
 
 // Soft portrait dimensions and offsets in metres at reference height.
 const soft = [
@@ -29,7 +30,19 @@ function isScene(value: unknown): value is Scene {
   return value instanceof Scene
 }
 
-export class PortraitLights {
+// The classic preview's three lamps, shared with the local still.
+function addClassicLamps(scene: unknown): void {
+  if (!isScene(scene)) {
+    throw new TypeError('Expected the preview scene')
+  }
+  for (const [color, power, position] of lamps) {
+    const light = new DirectionalLight(color, power)
+    light.position.fromArray(position)
+    scene.add(light)
+  }
+}
+
+class PortraitLights {
   readonly #scene: Scene
   readonly #classic: readonly DirectionalLight[]
   readonly #panels = soft.map(() => new RectAreaLight())
@@ -155,3 +168,5 @@ export class PortraitLights {
     }
   }
 }
+
+export {addClassicLamps, isScene, PortraitLights}
