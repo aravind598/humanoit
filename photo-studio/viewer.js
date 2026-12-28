@@ -1,4 +1,5 @@
-import {fitsLiveBudget,reflectionSession,liveControlState} from './reflection-session.js'
+import {reflectionSession} from './reflection-session.js'
+import {bindLive} from './controls.ts'
 import {StudioTracer} from './advanced.ts'
 import {lifetime} from './lifetime.js'
 import {releaseScene} from './scene-resources.js'
@@ -72,7 +73,7 @@ async function start(snapshot){
   const canvas=renderer.domElement
   canvasHost.append(canvas)
   let full=false,yaw=.28,moving=false,dirty=true,px=512
-  const live=reflectionSession(),toggle=$('live')
+  const live = reflectionSession()
   const target=()=>full?center:head
   const studio = new StudioTracer(renderer, () => ({moving, px, revision}), {camera, center, scene, size})
   function change(){
@@ -97,55 +98,23 @@ async function start(snapshot){
   if(!resources.own(()=>tracer.dispose()))return
   $('controls').hidden=false
   $('render').hidden=!key
-  resources.own(()=>live.close())
   let building=false
-  const guide=$('guide'),standardGuide=guide.textContent
-  let allowed=!!module&&fitsLiveBudget(root)
+  const {controls, fallback} = bindLive({
+    state: () => ({px, revision, building, disposed}),
+    update: patch => {
+      ;({revision = revision, dirty = dirty, building = building} = patch)
+    },
+    own: release => resources.own(release),
+    change,
+    live,
+    adapter: module,
+    renderer,
+    scene,
+    root,
+    tracer: studio,
+    key
+  })
   controls()
-  function controls(){
-    const state=liveControlState(allowed,px,building)
-    $('liveOption').hidden=state.hidden
-    $('liveHint').hidden=!state.hint
-    toggle.disabled=state.disabled
-    guide.textContent=live.active
-      ?'Turn off live reflections for progressive preview, PNG save'+(key?' or a Cycles OptiX still.':'.')
-      :standardGuide
-    for(const id of ['face','body'])$(id).disabled=building
-    $('size').disabled=$('render').disabled=building||live.active
-  }
-  function fallback(){
-    live.stop()
-    allowed=false
-    toggle.checked=false
-    $('job').textContent='Live reflections unavailable. Progressive preview retained.'
-    controls()
-    change()
-  }
-  toggle.onchange=async()=>{
-    if(disposed||building||request||!allowed||px!==512)return
-    revision++
-    dirty=false
-    $('save').disabled=true
-    if(toggle.checked){
-      building=true
-      controls()
-      status.textContent='Preparing reflections…'
-      try{
-        await device.queue.onSubmittedWorkDone()
-        if(!await live.start(()=>module.buildEffect(renderer,scene)))return
-      }catch{
-        if(!disposed)fallback()
-        return
-      }finally{
-        building=false
-        if(!disposed)controls()
-      }
-    }else{
-      live.stop()
-      controls()
-    }
-    if(!disposed)change()
-  }
   canvas.onpointerdown=e=>{
     if(request||building)return
     canvas.setPointerCapture(e.pointerId)

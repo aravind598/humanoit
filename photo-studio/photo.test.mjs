@@ -13,7 +13,9 @@ import {
   SkinnedMesh,
   Texture
 } from 'three/webgpu'
+import {bindLive} from './controls.ts'
 import {framing} from './framing.js'
+import {reflectionSession} from './reflection-session.js'
 import {lifetime} from './lifetime.js'
 import {releaseScene} from './scene-resources.js'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
@@ -494,4 +496,98 @@ await test('shared resources from the actual snapshot loader are released once',
   })
   releaseScene(scene)
   assert.deepEqual(calls, ['geometry', 'material'])
+})
+
+await test('closing the preview releases live reflections that are on or still building', async t => {
+  class Element extends EventTarget {
+    hidden = true
+    disabled = false
+    checked = true
+    textContent = ''
+  }
+  /** @type {Map<string, Element>} */
+  const elements = new Map()
+  /** @param {string} selector - Control. */
+  const find = selector => {
+    const element = elements.get(selector) ?? new Element()
+    elements.set(selector, element)
+    return element
+  }
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'document', {configurable: true, value: {querySelector: find}})
+  t.after(() => {
+    if (previous) {
+      Object.defineProperty(globalThis, 'document', previous)
+    } else {
+      Reflect.deleteProperty(globalThis, 'document')
+    }
+  })
+  const root = new Group()
+  root.add(new Mesh(new BoxGeometry()))
+  let disposals = 0
+  const history = {resetHistory: () => history}
+  const effect = {
+    ssr: history,
+    hybrid: history,
+    render: () => history,
+    dispose: () => {
+      disposals += 1
+    }
+  }
+  const settle = async () => {
+    await new Promise(resolve => {
+      globalThis.setImmediate(resolve)
+    })
+  }
+  /** @param {Readonly<Promise<unknown>>} built - When the effect is ready. */
+  const open = async built => {
+    const resources = lifetime(),
+      live = reflectionSession(),
+      state = {px: 512, revision: 0, building: false, disposed: false}
+    bindLive({
+      state: () => state,
+      update: patch => {
+        Object.assign(state, patch)
+      },
+      own: release => resources.own(release),
+      change: () => {
+        state.revision += 1
+      },
+      live,
+      adapter: {
+        buildEffect: async () => {
+          await built
+          return effect
+        }
+      },
+      renderer: null,
+      scene: null,
+      root,
+      tracer: {
+        idle: async () => {
+          await Promise.resolve()
+        }
+      },
+      key: ''
+    })
+    find('#live').dispatchEvent(new Event('change'))
+    await settle()
+    return resources
+  }
+  const on = await open(Promise.resolve())
+  on.close()
+  assert.equal(disposals, 1)
+  /** @type {((value: boolean) => void)[]} */
+  const gates = []
+  const building = await open(
+    new Promise(resolve => {
+      gates.push(resolve)
+    })
+  )
+  building.close()
+  for (const gate of gates) {
+    gate(true)
+  }
+  await settle()
+  assert.equal(disposals, 2)
 })

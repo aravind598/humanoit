@@ -149,6 +149,11 @@ export class StudioTracer extends WebGPUPathTracer {
     }
   }
 
+  /** @returns {Promise<void>} Resolves once the submitted GPU work is done. */
+  public async idle(): Promise<void> {
+    await MotionBudget.queue(this.#renderer.backend).onSubmittedWorkDone()
+  }
+
   public showLiveStatus(): void {
     this.#button.hidden = true
     element('motionStatus').textContent = 'Live reflections'
