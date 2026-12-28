@@ -554,11 +554,16 @@ await test('replacement refuses a bound child and parent at upload input, final 
   assert.throws(() => OutfitMesh.target(malformed.editor, request({replace: sleeve.id})), /Unbind/u)
 })
 
-/** @param {string} id - Worn selection. @param {'initial' | 'chooser' | 'read'} timing - When the live link appears. */
+// A one-pixel PNG, so the replacement has a map to decode after the file read.
+const colorMap =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4XmOoAwAAgAB/8vS/KAAAAABJRU5ErkJggg=='
+
+/** @param {string} id - Worn selection. @param {'initial' | 'chooser' | 'read' | 'decode'} timing - When the live link appears. */
 const chooserRefuses = async (id, timing) => {
   const scene = session(),
-    calls = {choose: 0, read: 0, edit: 0, notify: 0, errors: /** @type {string[]} */ ([])},
-    source = packet(id)
+    calls = {choose: 0, read: 0, decode: 0, edit: 0, notify: 0, errors: /** @type {string[]} */ ([])},
+    source = globalThis.structuredClone(packet(id))
+  Object.assign(source, {regions: {piece: {material: {color: '#345678', colorMap}}}})
   Object.assign(scene.state.wardrobe, {selected: id})
   if (timing === 'initial') {
     attach(scene)
@@ -598,9 +603,26 @@ const chooserRefuses = async (id, timing) => {
     return file
   })
   assert.ok(action !== false)
-  await action.run()
+  /** @type {unknown} */
+  const bitmaps = Reflect.get(globalThis, 'createImageBitmap')
+  Reflect.set(globalThis, 'createImageBitmap', async () => {
+    calls.decode += 1
+    await Promise.resolve()
+    if (timing === 'decode') {
+      attach(scene)
+    }
+    return {close: () => undefined, height: 1, width: 1}
+  })
+  try {
+    await action.run()
+  } finally {
+    Reflect.set(globalThis, 'createImageBitmap', bitmaps)
+  }
+  if (timing === 'decode') {
+    assert.equal(calls.decode, 1)
+  }
   assert.equal(calls.choose, timing === 'initial' ? 0 : 1)
-  assert.equal(calls.read, timing === 'read' ? 1 : 0)
+  assert.equal(calls.read, timing === 'read' || timing === 'decode' ? 1 : 0)
   assert.deepEqual([calls.edit, calls.notify, calls.errors.length], [0, 0, 1])
   assert.match(calls.errors.at(0) ?? '', /Unbind/u)
   assert.equal(new OutfitMesh(scene.editor).worn(worn.id).id, worn.id)
@@ -612,6 +634,10 @@ await test('native chooser refuses before opening or after a new parent link wit
   await chooserRefuses(sleeve.id, 'initial')
   await chooserRefuses(sleeve.id, 'chooser')
   await chooserRefuses(sleeve.id, 'read')
+})
+
+await test('native chooser refuses a parent link added while the replacement image decodes', async () => {
+  await chooserRefuses(sleeve.id, 'decode')
 })
 
 await test('whole-outfit changes refuse current and raw incoming attachments before normalization', () => {
