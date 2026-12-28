@@ -16,6 +16,7 @@ import {currentCompanion} from '../platform/companion.js'
 import {settlePattern} from './nedo.js'
 import {solveDrape,packDrape} from './drape.js'
 import {createLayer,underLayer,overlapStatus} from './layers.js'
+import {checkStandalone, surfaceHold} from './surface-hold.ts'
 import {garmentPreview} from './tailored.js'
 import {Vector3} from 'three'
 import {createDraft} from './draft.js'
@@ -35,6 +36,7 @@ const maxFile=32e6
 // (including the timeline, lab and reset) goes through this same layer.
 export function clothingWorkspace(ctx){
   const records=new Map()
+  const surfaces = surfaceHold(ctx)
   const library=prepareLibrary(ctx)
   const lightLayers=createLayerLight()
   function shadeOutfit(preview){
@@ -165,6 +167,7 @@ export function clothingWorkspace(ctx){
     }
   }
   function clear(){
+    surfaces.clear()
     library.clear()
     garmentDrag?.();garmentDrag=null
     hairFit.clear();hairDirty=false
@@ -304,6 +307,7 @@ export function clothingWorkspace(ctx){
   }
   function update(frame,look,dt,depth=-1){
     const items=ctx.s.engine==='epic'?ctx.s.wardrobe?.items:undefined
+    surfaces.begin(items ?? [], records)
     if(!items?.length&&!records.size)return
     for(const [id,r] of records){
       if(!items?.some(i=>i.id===id&&i.type===r.item.type)){
@@ -384,10 +388,15 @@ export function clothingWorkspace(ctx){
         continue
       }
       instance.group.visible=true
+      const attached = surfaces.withhold(item, instance)
       instance.group.userData.ultrahumanGarment=garmentInfo(item)
       instance.update(frame,item,dt,!publication&&editing()&&overlay!=='none'?overlay:'',layers,
         !publication&&item.pattern&&item.id===highlight?.id?highlight.region:null,
         item.type==='skirt'||item.type==='dress'?bands:null)
+      // A decoration follows its parent and must never become one of the parent's colliders.
+      if (attached) {
+        continue
+      }
       if(animatedMeshes.has(item.id))instance.group.children[0].renderOrder=animatedMeshes.get(item.id).renderOrder
       if(instance.cloth)layers.push(instance.cloth)
     }
@@ -401,6 +410,8 @@ export function clothingWorkspace(ctx){
   // A foot lift keeps ctx.model in the authored pose. Knit anchors must
   // sample the positions and normals of the displayed pose instead.
   function previewSurface(surface,pose=ctx.model){
+    // A drag may swap displayed vertex buffers without solving the authored garment.
+    surfaces.preview(records)
     const loose=[]
     const shells=surface.pose&&!garmentDrag?new Map():null
     for(const {instance} of instances()){
@@ -438,6 +449,7 @@ export function clothingWorkspace(ctx){
     // An empty stack renders exactly like switching clothing off. Keep
     // this derived visibility out of project data and undo history.
     if(look.clothing!==false&&!hasClothing(ctx.s))look={...look,clothing:false}
+    surfaces.frame(look, records)
     if(look.bodyEditing)return underLayer(look,ctx.s.wardrobe?.items??[])
     // During publication the original garments are detached. Their
     // preview bindings still belong to the pose we are about to restore.
@@ -519,6 +531,9 @@ export function clothingWorkspace(ctx){
     return result
   }
   function refresh(){
+    if (surfaces.previewing()) {
+      return
+    }
     if(!stage?.model)return
     if(previewGroup){
       touched=true;animateGrip()
@@ -744,6 +759,7 @@ export function clothingWorkspace(ctx){
     const item=selected()
     if(!item)return
     try{
+      checkStandalone(item)
       const data=packWardrobe({items:[item],selected:item.id})
       const blob=new Blob([JSON.stringify(data)],{type:'application/json'})
       if(blob.size>maxFile)throw Error('Reduce the garment image size before saving.')
@@ -818,6 +834,9 @@ export function clothingWorkspace(ctx){
       if(rest?.failure)return 'Fit unavailable'
       if(rest?.needed&&!ctx.motion.active&&!ctx.motion.dynamic)return resting.id===id?'Settling…':'Waiting'
       if(rest?.preview&&!rest.needed)return 'Settled'
+      if (surfaces.unavailable(id)) {
+        return 'Attachment unavailable'
+      }
       return overlapStatus(instance)
     },
     restError(id){return records.get(id)?.instance.rest?.failure?.message},
