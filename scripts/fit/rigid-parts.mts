@@ -44,7 +44,7 @@ const bounds = {
   },
   checkout = path.join(import.meta.dirname, '../..'),
   usage =
-    'Use: source.glb COMPONENT_ID PART_ID to list islands, source.glb COMPONENT_ID PART_OR_ISLAND_ID joint|garment "Label" new.garment.json [mask.json selected|rest], source.glb COMPONENT_ID PART_ID propose RULE_JSON new.mask.json, or rest.garment.json join part.garment.json joint|garment "Label" new.garment.json [whole-before-split.garment.json]. Add --shrink to shrink an oversized texture, or --paint-ready to prepare an untextured UV0 for later painting on export.',
+    'Use: source.glb COMPONENT_ID PART_ID to list islands, source.glb COMPONENT_ID PART_OR_ISLAND_ID joint|garment "Label" new.garment.json [mask.json selected|rest], source.glb COMPONENT_ID PART_ID propose RULE_JSON new.mask.json, or rest.garment.json join part.garment.json joint|garment "Label" new.garment.json [whole-before-split.garment.json]. Add --shrink to shrink an oversized texture, or --paint-ready to prepare an untextured UV0 for later painting on export; add --join-edges to a listing to join faces that share an edge position.',
   command = z.tuple(
     [
       z.string(),
@@ -311,12 +311,26 @@ const bounds = {
           id: islands.length === 1 ? owner : `${owner}-m${await hash(faces)}`
         }))
       ),
-      joined = 'More than 1,000 islands by vertex index. Faces that share an edge position were joined.\n'
+      reason = surface.joinEdges === true ? '' : 'More than 1,000 islands by vertex index. ',
+      joined = `${reason}Faces that share an edge position were joined.\n`
     return {islands: named, note: byPosition ? joined : ''}
+  },
+  // Today's islands come first, so their IDs resolve as before. Then those that --join-edges lists.
+  findIsland = async (
+    wanted: string,
+    surface: Parameters<typeof surfaceIslands>[0]
+  ): Promise<Readonly<{faces: readonly number[] | undefined; note: string}>> => {
+    const [owner = wanted] = wanted.split('-m'),
+      today = await listIslands(owner, surface),
+      {islands, note} = today.islands.some(island => island.id === wanted)
+        ? today
+        : await listIslands(owner, {...surface, joinEdges: true})
+    return {faces: islands.find(island => island.id === wanted)?.faces, note}
   },
   typed = globalThis.process.argv.slice(bounds.arguments),
   paintReady = typed.includes('--paint-ready'),
-  words = typed.filter(word => word !== '--shrink' && word !== '--paint-ready'),
+  words = typed.filter(word => word !== '--shrink' && word !== '--paint-ready' && word !== '--join-edges'),
+  joinEdges = typed.includes('--join-edges'),
   // When proposing, the label slot holds the rule and the output slot the new mask.
   [source, id, partId, joint, label, output, maskFile, side] = (
     words[bounds.verb] === 'propose' ? proposal : command
@@ -339,6 +353,12 @@ if (typeof output === 'string' && path.basename(output).includes(':')) {
 }
 // The real path, so a link cannot lead into a checkout.
 await evidenceFolder(path.dirname(resolvedSource), checkout)
+// A joint is given for an export, a join and a proposal, so only a listing has none.
+if (joinEdges && typeof joint === 'string') {
+  throw new TypeError(
+    'Use --join-edges only to list islands. An island ID from that list exports without it.'
+  )
+}
 
 const convert = async (): Promise<Result> => {
   fileSize.parse(await stat(resolvedSource))
@@ -368,7 +388,7 @@ const convert = async (): Promise<Result> => {
     report = '',
     surface: Surface = read
   if (typeof output !== 'string') {
-    const listed = await listIslands(owner, {positions: read.positions, triangles})
+    const listed = await listIslands(owner, {joinEdges, positions: read.positions, triangles})
     ;({note} = listed)
     for (const {faces, id: island} of listed.islands) {
       report += `${JSON.stringify({id: island, triangles: faces.length, worldBounds: worldBounds(faces)})}\n`
@@ -385,13 +405,12 @@ const convert = async (): Promise<Result> => {
     maskSize.parse(await stat(resolvedMask))
     maskText = await readFile(resolvedMask, 'utf8')
   } else if (owner !== partId) {
-    const listed = await listIslands(owner, {positions: read.positions, triangles}),
-      chosen = listed.islands.find(island => island.id === partId)
-    ;({note} = listed)
-    if (!chosen) {
+    const found = await findIsland(partId, {positions: read.positions, triangles})
+    ;({note} = found)
+    if (!found.faces) {
       throw new Error('Unknown island. List the islands of this part again.')
     }
-    maskText = JSON.stringify({faces: chosen.faces, id: owner})
+    maskText = JSON.stringify({faces: found.faces, id: owner})
   }
   if (joint === 'propose') {
     const rule: unknown = JSON.parse(String(label)),

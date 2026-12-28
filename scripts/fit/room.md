@@ -80,11 +80,15 @@ hard edges repeat vertices, so one visible object can list as several islands (a
 six). A bridging triangle joins its neighbors into one. Use a mask when islands do not match the piece you
 want.
 
+For a flat-shaded part, add `--join-edges` to the list command. Faces that share an exact edge position then
+list as one island too, and the command says so. Pieces that touch along an edge merge as well. A mask
+separates them. Export an ID from either list without the flag, which is refused with any other command.
+
 An island ID is `PART_ID-m` plus the same hash a mask of its faces would get, so it stops working when the
-source changes. A part that is one island lists and exports under `PART_ID`. Only when there are more than
-1,000 islands by vertex index, faces that share an exact edge position are joined too, and the command says so.
-A shared point alone does not join them, and the export never welds. Listing or exporting an island is refused
-if there are still more than 1,000. An island ID cannot be combined with a mask.
+source changes. A part that is one island lists and exports under `PART_ID`. Without the flag, faces that share
+an exact edge position are joined too only when there are more than 1,000 islands by vertex index, and the
+command says so. A shared point alone does not join them, and the export never welds. Listing or exporting an
+island is refused if there are still more than 1,000. An island ID cannot be combined with a mask.
 
 ## Split a fused part
 

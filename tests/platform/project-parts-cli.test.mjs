@@ -243,7 +243,6 @@ try {
   // A pair of opposite triangles is not a closed replacement, even if every edge is paired.
   {
     const points = list('0 0 0 30 0 0 0 30 0'),
-      rim = `${scratch}/duplicate-rim.garment.json`,
       whole = `${scratch}/duplicate-whole.garment.json`,
       tetrahedron = [...points, ...list('0 0 30')],
       /** @type {(region: string, positions: readonly number[], indices: readonly number[], uv?: readonly number[]) => string} */
@@ -266,8 +265,11 @@ try {
           version: 1
         }),
       bottom = packet('bottom', points, list('0 2 1')),
+      sideFaces = list('0 1 3 0 3 2 1 2 3'),
+      sides = packet('sides', tetrahedron, sideFaces),
+      thin = [...points, ...list('0 -0.005 0')],
       original = packet('original', tetrahedron, list('0 2 1 0 1 3 0 3 2 1 2 3')),
-      /** @type {readonly Readonly<{name: string, part: string, reason: string | null, whole?: string}>[]} */
+      /** @type {readonly Readonly<{name: string, part: string, reason: string | null, remainder?: string, whole?: string}>[]} */
       cases = [
         {
           name: 'opposite',
@@ -292,19 +294,40 @@ try {
           reason: 'duplicates a remainder triangle'
         },
         {name: 'same-winding', part: packet('same', points, list('0 2 1')), reason: 'same way'},
+        // The flap survives in the packet even when the 0.01 mm seam check collapses it.
+        {
+          name: 'third-use',
+          part: sides,
+          reason: 'not manifold',
+          remainder: packet('base', thin, list('0 2 1 0 1 3'))
+        },
+        {
+          name: 'outside-tolerance',
+          part: sides,
+          reason: 'boundaries do not match',
+          remainder: packet('base', [...points, ...list('0 -0.011 0')], list('0 2 1 0 1 3'))
+        },
+        // Move the cap to the flap tip so only the two bottom faces traverse 1→0.
+        {
+          name: 'reversed-flap',
+          part: packet('sides', tetrahedron.with(1, -0.005), sideFaces),
+          reason: 'same way',
+          remainder: packet('base', thin, list('0 2 1 1 0 3'))
+        },
         {
           name: 'valid-sides',
-          part: packet('sides', tetrahedron, list('0 1 3 0 3 2 1 2 3')),
+          part: sides,
           reason: null,
           whole
         }
       ]
-    await Promise.all([writeFile(rim, bottom), writeFile(whole, original)])
+    await writeFile(whole, original)
     await Promise.all(
-      cases.map(async ({name, part, reason, whole: surface}) => {
+      cases.map(async ({name, part, reason, remainder = bottom, whole: surface}) => {
         const source = `${scratch}/duplicate-${name}.garment.json`,
+          rim = `${scratch}/duplicate-${name}-rim.garment.json`,
           output = `${scratch}/duplicate-${name}-joined.garment.json`
-        await writeFile(source, part)
+        await Promise.all([writeFile(rim, remainder), writeFile(source, part)])
         const result = run([
           rim,
           'join',
@@ -318,13 +341,14 @@ try {
           assert.deepEqual([result.status, result.stderr], [0, ''])
           assert.deepEqual(JSON.parse(result.stdout), {openEdges: 0, splitIdentity: 'unchecked'})
           const wardrobe = reopen(JSON.parse(await readFile(output, 'utf8')))
-          assert.partialDeepStrictEqual(wardrobe.items[0], {
-            geometry: {
-              parts: [
-                {indices: list('0 2 1'), positions: points},
-                {indices: list('0 1 3 0 3 2 1 2 3'), positions: tetrahedron}
-              ]
-            }
+          // Verify both uses of the saved edge by position: 1→0 below and 0→1 in the sides.
+          assert.deepEqual(wardrobe.items[0]?.geometry, {
+            anchor: 'head',
+            parts: [
+              {indices: list('0 2 1'), positions: points, region: 'bottom'},
+              {indices: sideFaces, positions: tetrahedron, region: 'sides'}
+            ],
+            version: 1
           })
         } else {
           assert.notEqual(result.status, 0, name)
@@ -332,9 +356,9 @@ try {
           await assert.rejects(readFile(output), {code: 'ENOENT'})
         }
         assert.equal(await readFile(source, 'utf8'), part)
+        assert.equal(await readFile(rim, 'utf8'), remainder)
       })
     )
-    assert.equal(await readFile(rim, 'utf8'), bottom)
     assert.equal(await readFile(whole, 'utf8'), original)
   }
   // Plain, mirrored, fitted and unmapped exports in native units. The source stays unchanged.
@@ -871,6 +895,19 @@ try {
     await refuse('missing', [noUv.source, id, noUv.partId, 'head', label], /requires UV0/u)
     await refuse('invalid', [badUv.source, id, badUv.partId, 'head', label], /Non-finite coordinates/u)
     await refuse('join', [other.output, 'join', ready.output, 'head', label], /only when exporting/u)
+    // The listing flag and paint-ready export are distinct operations, even when supplied together.
+    const listing = [external.source, id, external.partId]
+    for (const options of [['--paint-ready'], ['--paint-ready', '--join-edges']]) {
+      const refused = run([...listing, ...options])
+      assert.equal(refused.status, 1, refused.stderr)
+      assert.match(refused.stderr, /only when exporting/u)
+    }
+    const proposedMask = `${scratch}/paint-refused-propose.mask.json`,
+      proposed = run([...listing, 'propose', '{"seed":0,"degrees":1}', proposedMask, '--paint-ready'])
+    assert.equal(proposed.status, 1, proposed.stderr)
+    assert.match(proposed.stderr, /only when exporting/u)
+    await assert.rejects(readFile(proposedMask), {code: 'ENOENT'})
+    await refuse('mixed-flags', [...listing, 'head', label, '--join-edges'], /only to list/u)
     await Promise.all(
       [source, external, fullReturn, noUv, badUv].map(async input => {
         assert.deepEqual([...(await readFile(input.source))], [...input.bytes])
@@ -1254,6 +1291,82 @@ try {
       ],
       version: 1
     })
+  }
+  // --join-edges lists flat faces that share an edge position as one island. Every ID exports without it.
+  {
+    // Two cubes apart, every quad with its own four corners.
+    const quads = ['0132', '4675', '0451', '2376', '0264', '1573'],
+      points = [0, 0.5].flatMap(x =>
+        quads.flatMap(quad =>
+          Array.from(quad, Number).flatMap(corner => [
+            x + (corner % 2) / 4,
+            (Math.floor(corner / 2) % 2) / 4,
+            Math.floor(corner / 4) / 4
+          ])
+        )
+      ),
+      faces = Array.from({length: 12}, (_value, quad) =>
+        [0, 1, 2, 0, 2, 3].map(side => quad * 4 + side)
+      ).flat(),
+      shape = {points, uvs: Array.from({length: 96}, () => 0)},
+      bytes = model({}, false, faces, undefined, shape),
+      id = 'node:0/primitive:0',
+      owner = String(/p[\da-f]{16}-\d+/u.exec(JSON.stringify(inspectGLB(bytes, {id})))),
+      source = `${scratch}/cubes.glb`,
+      output = `${scratch}/cubes-refused.garment.json`,
+      /** @type {(text: string) => Readonly<{id: string, triangles: number}>} */
+      parseRow = JSON.parse,
+      /** @type {(args: readonly string[]) => Readonly<{note: string, rows: readonly Readonly<{id: string, triangles: number}>[]}>} */
+      listing = args => {
+        const {status, stderr, stdout} = run([source, id, owner, ...args])
+        assert.equal(status, 0, stderr)
+        return {
+          note: stderr,
+          rows: stdout
+            .trim()
+            .split('\n')
+            .map(line => parseRow(line))
+        }
+      }
+    await writeFile(source, bytes)
+    const apart = listing([]),
+      joined = listing(['--join-edges'])
+    assert.equal(apart.note, '')
+    assert.deepEqual(
+      apart.rows.map(row => row.triangles),
+      Array.from({length: 12}, () => 2)
+    )
+    assert.equal(joined.note, 'Faces that share an edge position were joined.\n')
+    assert.deepEqual(
+      joined.rows.map(row => row.triangles),
+      [12, 12]
+    )
+    for (const [at, row] of [joined.rows[1], apart.rows[1]].entries()) {
+      const region = String(row?.id),
+        file = `${scratch}/cubes-${String(at)}.garment.json`,
+        {status, stdout} = run([source, id, region, 'head', label, file])
+      assert.equal(status, 0, region)
+      assert.partialDeepStrictEqual(JSON.parse(stdout), {id: region, triangles: row?.triangles})
+    }
+    const words = [source, id, owner, 'head', label, output]
+    for (const {args, reason} of [
+      {args: words.with(2, `${owner}-m000000000000`), reason: /Unknown island/u},
+      {args: [...words, '--join-edges'], reason: /only to list/u},
+      {args: [source, 'join', source, 'head', label, output, '--join-edges'], reason: /only to list/u}
+    ]) {
+      const {status, stderr} = run(args)
+      assert.notEqual(status, 0, String(reason))
+      assert.match(stderr, reason)
+    }
+    const mask = `${scratch}/cubes.mask.json`,
+      proposed = run([source, id, owner, 'propose', '{"seed":0,"degrees":1}', mask, '--join-edges'])
+    assert.notEqual(proposed.status, 0)
+    assert.match(proposed.stderr, /only to list/u)
+    await Promise.all(
+      [output, mask].map(async file => {
+        await assert.rejects(readFile(file), {code: 'ENOENT'})
+      })
+    )
   }
   // Join: split a seamless octahedron, change the top, put it back.
   {

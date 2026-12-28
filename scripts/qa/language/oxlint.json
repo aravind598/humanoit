@@ -353,6 +353,19 @@
       }
     },
     {
+      "files": ["tests/platform/audit-mcp-ready.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:diagnostics_channel"]}]
+      }
+    },
+    {
+      "files": ["tests/platform/mcp-lifecycle-hook.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:fs", "node:module"]}],
+        "node/no-sync": "off"
+      }
+    },
+    {
       "files": ["tests/platform/garment-image.test.mjs"],
       "rules": {
         "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:module", "node:test"]}],
