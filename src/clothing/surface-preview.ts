@@ -80,11 +80,13 @@ const surfacePreview = (): PreviewGuard => {
       blocked.clear()
     },
     unavailable = (id: unknown): boolean => typeof id === 'string' && blocked.has(id),
-    // A stale damage-test header may share an ID with a newly attached rigid prop.
+    // The cache never holds a linked child. Its live cut follows the drawn parent instead. A stale
+    // damage-test header may still share an ID with a layer whose cached copy is withheld.
     skipLive = (item: unknown, tests: TestIds): boolean =>
       !isFields(item) ||
-      unavailable(item.id) ||
-      (surfaceFamily(item) !== 'jewelry' && (typeof item.id !== 'string' || !tests.has(item.id))),
+      (!linked(item) &&
+        (unavailable(item.id) ||
+          (surfaceFamily(item) !== 'jewelry' && (typeof item.id !== 'string' || !tests.has(item.id))))),
     update = (editor: unknown, preview: unknown): void => {
       cached.restore()
       blocked.clear()
