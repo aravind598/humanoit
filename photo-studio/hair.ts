@@ -31,12 +31,15 @@ import {
   vec4
 } from 'three/tsl'
 import {isMesh} from './eye-lids.ts'
+import {eyeName, named} from './eye.ts'
 import type {Light} from './skin.ts'
 
 // The material of the editor's exported hair cards.
 const hairName = 'Fitted cards'
-// Cards spanning less than this from top to bottom, in metres, are a short cut.
-const shortest = 0.3
+// A short cut's cards are at most this many eye distances in their longest direction. The editor's short
+// cuts measure 3.1 to 3.5 and its shortest other cut, the Bob, 4.3.
+// ponytail: eyes set unusually close or wide shift this; export the cut's length class to be exact.
+const shortest = 3.85
 // The cards are exported nearly see-through, so that skin shows between them: the texture's cover is
 // multiplied, and the vertex fade keeps only the last part of each end soft.
 const cover = 3
@@ -121,6 +124,37 @@ class HairMaterial extends MeshPhysicalNodeMaterial {
   }
 }
 
+// The distance between the two eyeballs of the model that holds `node`, which grows with the head.
+function eyeSpan(node: unknown): number | undefined {
+  if (!isMesh(node)) {
+    return undefined
+  }
+  let root = node.parent
+  while (root?.parent) {
+    root = root.parent
+  }
+  root?.updateMatrixWorld()
+  const eyes: Vector3[] = []
+  root?.traverse((part: unknown) => {
+    if (named(part, eyeName)) {
+      eyes.push(new Box3().setFromObject(part).getCenter(new Vector3()))
+    }
+  })
+  // The box around two points has their distance as its diagonal.
+  return eyes.length === 2 ? new Box3().setFromPoints(eyes).getSize(new Vector3()).length() : undefined
+}
+
+// The longest side of the cards' box in their own frame, in world metres. The head's pose does not
+// change it.
+function reach(node: unknown): number {
+  if (!isMesh(node)) {
+    return Infinity
+  }
+  node.geometry.computeBoundingBox()
+  const size = node.geometry.boundingBox?.getSize(new Vector3())
+  return size ? Math.max(size.x, size.y, size.z) * node.getWorldScale(new Vector3()).y : Infinity
+}
+
 // The fitted cards of a short cut, with their fade. Returns their material, or nothing for other meshes.
 function shortCards(node: unknown): MeshPhysicalMaterial | undefined {
   if (!isMesh(node)) {
@@ -136,8 +170,8 @@ function shortCards(node: unknown): MeshPhysicalMaterial | undefined {
   ) {
     return undefined
   }
-  const height = new Box3().setFromObject(node).getSize(new Vector3()).y
-  return height < shortest ? material : undefined
+  const eyes = eyeSpan(node)
+  return eyes !== undefined && reach(node) < eyes * shortest ? material : undefined
 }
 
 // The look's copy of a short cut's cards. Any other mesh gets none.

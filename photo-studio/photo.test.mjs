@@ -1254,9 +1254,9 @@ await test('other materials and geometry that is not a paired ribbon are left al
   )
 })
 
-/** Hair cards as the editor exports them, `height` metres from top to bottom. */
-function hairCards(/** @type {number} */ height) {
-  const geometry = new BoxGeometry(0.2, height, 0.2)
+/** Hair cards as the editor exports them, `size` metres wide, high and deep. */
+function hairCards(/** @type {Readonly<[number, number, number]>} */ size) {
+  const geometry = new BoxGeometry(...size)
   const count = geometry.getAttribute('position').count
   geometry.setAttribute('color', new BufferAttribute(new Float32Array(4 * count), 4))
   const material = new MeshPhysicalMaterial({
@@ -1269,9 +1269,44 @@ function hairCards(/** @type {number} */ height) {
   return {mesh: new Mesh(geometry, material), material}
 }
 
+/** The two eyeballs, the standard head's distance apart. */
+function eyePair() {
+  return [-0.032, 0.032].map(x => {
+    const eye = new Mesh(new SphereGeometry(0.0131), new MeshStandardMaterial({name: 'Cornea and iris'}))
+    eye.position.x = x
+    return eye
+  })
+}
+
+await test('a short cut stays short at any head pose and size, and the Bob never counts as one', () => {
+  // The boxes of the editor's crew cut, its longest short cut, and its Bob, its shortest other one.
+  const crew = hairCards([0.191, 0.222, 0.211]),
+    bob = hairCards([0.27, 0.26, 0.277])
+  const head = new Group().add(crew.mesh, bob.mesh, ...eyePair())
+  const scene = new Scene().add(head)
+  for (const [pitch, size] of [
+    [0, 1],
+    [25, 1],
+    [-60, 1],
+    [90, 1],
+    [25, 0.5],
+    [0, 2.5]
+  ]) {
+    head.rotation.set(((pitch ?? 0) * Math.PI) / 180, 0.4, 0.3)
+    head.scale.setScalar(size ?? 1)
+    scene.updateMatrixWorld()
+    const worn = fittedHair(crew.mesh)
+    assert.ok(worn, `crew at ${pitch} degrees and size ${size}`)
+    worn.dispose()
+    assert.equal(fittedHair(bob.mesh), undefined, `Bob at ${pitch} degrees and size ${size}`)
+  }
+  assert.equal(fittedHair(new Scene().add(hairCards([0.19, 0.2, 0.2]).mesh).children[0]), undefined)
+})
+
 await test('only short hair cards get the hair material and cast, and all of it comes off again', t => {
-  const short = hairCards(0.2),
-    long = hairCards(0.4)
+  const short = hairCards([0.2, 0.2, 0.2]),
+    long = hairCards([0.3, 0.4, 0.3])
+  const scene = new Scene().add(short.mesh, long.mesh, ...eyePair())
   const full = fittedHair(short.mesh)
   assert.ok(full instanceof MeshPhysicalNodeMaterial && full.transparent && !full.vertexColors)
   assert.equal(full.specularIntensity, 0)
@@ -1283,7 +1318,6 @@ await test('only short hair cards get the hair material and cast, and all of it 
     value: {createElementNS: () => ({style: {}})}
   })
   t.after(() => Reflect.deleteProperty(globalThis, 'document'))
-  const scene = new Scene().add(short.mesh, long.mesh)
   addClassicLamps(scene)
   const record = recorder(/** @type {string[]} */ ([]))
   const look = new PortraitLook(new WebGPURenderer(), scene, new PerspectiveCamera(31), {
