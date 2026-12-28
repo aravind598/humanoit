@@ -211,6 +211,7 @@ The packet supplies the geometry, UVs and region materials, including dye and te
 For a replacement, prepare each embedded map at most 512 pixels wide and 512 pixels high.
 Both the chooser and `humanoit_import_garment` with `replace` refuse a larger map before changing
 the outfit. Resize a copy yourself or use the GLB converter’s explicit `--shrink` option above.
+Offline joins read packets the same way, so they refuse larger maps too.
 The slot keeps its ID, name, order, visibility and rigid fit or Studio base coverage.
 
 Cancel to keep the outfit. If the selected layer changes during import, check the selection

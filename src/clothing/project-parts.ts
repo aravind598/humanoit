@@ -102,9 +102,9 @@ const packetMesh = (data: unknown): ProjectMesh => {
   const maps: readonly string[] = packWardrobe(wardrobe)?.maps ?? []
   for (const map of maps) {
     const [, binary] = embeddedMap(map)
-    const problem = mapHeaderProblem(binary, 'replacement', 0)
-    if (problem !== undefined) {
-      throw new PartReplacementError(problem)
+    const mapProblem = mapHeaderProblem(binary, 'replacement', 0)
+    if (mapProblem !== undefined) {
+      throw new PartReplacementError(mapProblem)
     }
   }
   return item
