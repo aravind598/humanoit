@@ -11,6 +11,10 @@ Take one part out of a GLB, wear it, replace it, or split it, rebuild one side a
 - A mask is `{"id":"PART_ID","faces":[0,1]}` with zero-based faces in source order. Pick them in [the part preview](geometry-inspection.md#preview-the-parts) or propose them with a rule. Explode in the preview never changes face numbers.
 - A rigid `projectProp` in a rigged GLB preserves the fitted positions and binds every vertex to its declared joint, including rejoined regions. Export refuses a missing joint rather than guessing nearby skin weights. Fitted garments retain their existing surface binding.
 
+## Limits
+
+A source primitive may hold up to 800,000 vertices and 300,000 triangles, in a GLB up to 128 MiB. A mask may be up to 2 MB. Each output packet, a whole part or one side of a mask, may hold up to 40,000 vertices and 80,000 triangles. For a denser source, follow [work on a dense mesh](../scripts/fit/room.md#work-on-a-dense-mesh): join a working region of up to about 35,000 vertices and wear the rest as separate layers. Nothing is simplified for you.
+
 ## Steps
 
 Run `npm ci` once in the checkout. Keep sources, masks and packets in a private folder outside every checkout.
