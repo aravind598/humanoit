@@ -1,5 +1,6 @@
 import {garmentFrames} from '../../src/clothing/garment-frame.ts'
-import {Box3, BoxGeometry, BufferAttribute, BufferGeometry, Group, Mesh, Vector3} from 'three'
+import {Box3, BoxGeometry, BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, Vector3} from 'three'
+import {bindOffset, poseAttachment} from '../../src/clothing/surface-pose.ts'
 import {overlapStatus, reportOverlap, seatSkin} from '../../src/clothing/rigid-seat.ts'
 import assert from 'node:assert/strict'
 import {bodyColliders} from '../../src/clothing/cloth-contact.js'
@@ -249,4 +250,137 @@ const site = {owner: 'strip', version: 'v1', part: 1, triangle: 0, region: 'clot
   part.positions[0] = 0
   live.group.clear()
   assert.equal(sample().kind, 'unavailable')
+}
+
+// Bind a rigid decoration in a non-neutral frame. Repeated final parent samples must not
+// compound joint pose, scale its geometry, or modify an unrelated layer.
+{
+  const {sample, points, live, outfit} = trial(),
+    neutral = Float32Array.of(0.011, 0.012, 0.005, 0.023, 0.012, 0.005, 0.011, 0.024, 0.005),
+    child = layerOf(neutral),
+    sibling = layerOf(neutral),
+    original = neutral.slice(),
+    offset = new Matrix4().makeRotationZ(Math.PI / 9).setPosition(0.002, -0.001, 0.004),
+    axis = new Vector3(0, 1, 0),
+    childId = {...globalThis.structuredClone(live.item), id: 'decoration', type: 'projectProp'},
+    neighborId = {...globalThis.structuredClone(live.item), id: 'neighbor', type: 'projectProp'},
+    source = globalThis.structuredClone(live.item),
+    /** @type {(amount: number) => Matrix4} */
+    move = amount => {
+      const theta = (amount * Math.PI) / 3,
+        shift = new Vector3(0.008 * amount, -0.004 * amount, 0.006 * amount),
+        transform = new Matrix4().makeRotationAxis(axis, theta).setPosition(shift),
+        a = new Vector3().add(shift),
+        b = new Vector3(0.022 + 0.004 * amount, 0, 0).applyMatrix4(transform),
+        c = new Vector3(0.002 * amount, 0.022, 0).applyMatrix4(transform)
+      points.set([...a, ...b, ...c], 9)
+      return transform
+    }
+  const parentAtBind = move(1),
+    sampledBind = sample()
+  assert.ok(sampledBind.kind === 'ready')
+  const displayedChild = parentAtBind.clone().multiply(offset),
+    binding = bindOffset(sampledBind.transform, displayedChild)
+  assert.ok(binding.kind === 'bound')
+  for (const order of [
+    [live.item, childId, neighborId],
+    [childId, neighborId, live.item]
+  ]) {
+    // The parent sample is taken after the caller's final solve, in either wardrobe order.
+    outfit.items.splice(0, outfit.items.length, ...order)
+    for (const amount of [1, 0.75, 0.5, 0.25, 0, 0.25, 0.5, 0.75, 1]) {
+      const expected = move(amount).multiply(offset),
+        parentBefore = points.slice(),
+        parentFrame = sample()
+      assert.ok(parentFrame.kind === 'ready')
+      const posed = poseAttachment(parentFrame.transform, binding.restOffset, neutral)
+      assert.ok(posed.kind === 'posed')
+      assert.notEqual(posed.positions, child.points)
+      assert.notEqual(posed.positions, neutral)
+      child.points.set(posed.positions)
+      child.geometry.computeBoundingBox()
+      child.geometry.computeVertexNormals()
+      for (let i = 0; i < neutral.length; i += 3) {
+        const target = new Vector3().fromArray(neutral, i).applyMatrix4(expected),
+          actual = new Vector3().fromArray(child.points, i)
+        assert.ok(actual.distanceTo(target) < 1e-7)
+      }
+      assert.ok(
+        Math.abs(
+          new Vector3().fromArray(child.points).distanceTo(new Vector3().fromArray(child.points, 3)) - 0.012
+        ) < 1e-7
+      )
+      assert.deepEqual(points, parentBefore)
+      assert.deepEqual(neutral, original)
+      assert.deepEqual(sibling.points, original)
+      assert.deepEqual(live.item, source)
+    }
+  }
+  const lastGood = child.points.slice()
+  points.copyWithin(12, 9, 12)
+  assert.equal(sample().kind, 'unavailable')
+  assert.deepEqual(child.points, lastGood)
+  move(1)
+  const recovered = sample()
+  assert.ok(recovered.kind === 'ready')
+  const pose = poseAttachment(recovered.transform, binding.restOffset, neutral)
+  assert.ok(pose.kind === 'posed')
+  assert.deepEqual(pose.positions, lastGood)
+}
+
+// A valid-looking decomposed quaternion is insufficient: tiny shear over the specified
+// orthogonality tolerance, perspective, scaling and reflection must all refuse.
+{
+  const identity = new Matrix4(),
+    perspective = new Matrix4(),
+    tinyPerspective = new Matrix4(),
+    badHomogeneous = new Matrix4(),
+    infinite = new Matrix4(),
+    rest = Float32Array.of(0, 0, 0, 0.01, 0, 0, 0, 0.01, 0),
+    bound = bindOffset(identity, identity)
+  assert.ok(bound.kind === 'bound')
+  perspective.elements[3] = 0.01
+  tinyPerspective.elements[3] = 5e-7
+  badHomogeneous.elements[15] = 1 + 5e-7
+  infinite.elements[12] = Number.POSITIVE_INFINITY
+  for (const invalid of [
+    new Matrix4().makeScale(1.01, 1, 1),
+    new Matrix4().makeScale(-1, 1, 1),
+    new Matrix4().makeScale(0, 1, 1),
+    new Matrix4().makeShear(0.1, 0, 0, 0, 0, 0),
+    new Matrix4().makeShear(1.5e-6, 0, 0, 0, 0, 0),
+    perspective,
+    tinyPerspective,
+    badHomogeneous,
+    infinite
+  ]) {
+    assert.equal(bindOffset(invalid, identity).kind, 'unavailable')
+    assert.equal(bindOffset(identity, invalid).kind, 'unavailable')
+    assert.equal(poseAttachment(invalid, bound.restOffset, rest).kind, 'unavailable')
+  }
+  assert.equal(bindOffset(new Matrix4().makeShear(0.5e-6, 0, 0, 0, 0, 0), identity).kind, 'bound')
+  const translated = new Matrix4().makeTranslation(11, 0, 0)
+  assert.equal(bindOffset(translated, translated).kind, 'bound')
+  assert.equal(bindOffset(identity, translated).kind, 'unavailable')
+  assert.equal(poseAttachment(identity, bound.restOffset, new Float32Array(120000)).kind, 'posed')
+  assert.equal(
+    poseAttachment(identity, {...bound.restOffset, translation: [11, 0, 0]}, rest).kind,
+    'unavailable'
+  )
+  assert.equal(
+    poseAttachment(identity, {...bound.restOffset, rotation: [0, 0, 0, 2]}, rest).kind,
+    'unavailable'
+  )
+  for (const bad of [
+    [],
+    [0, 0],
+    [Number.NaN, 0, 0],
+    [1e40, 0, 0],
+    {length: -3},
+    {length: 3.5},
+    {length: Number.POSITIVE_INFINITY},
+    {length: 120003}
+  ]) {
+    assert.equal(poseAttachment(identity, bound.restOffset, bad).kind, 'unavailable')
+  }
 }
