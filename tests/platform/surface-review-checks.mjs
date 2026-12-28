@@ -229,13 +229,11 @@ const grouped = () => {
     regions = ['a', 'a', 'a', 'b', 'b', 'b', 'a', 'a', 'a']
   garmentFrames(() => item).connect(group, null, {positions, indices, regions}, positions)
   /** @type {unknown} */
+  /** @type {unknown} */
   const picker = Reflect.get(group.userData, 'faceAt')
-  if (!isCallable(picker)) {
-    throw new Error('the cut publishes no face picker')
-  }
   verify(
     'a picked face maps back to its authored part',
-    JSON.stringify([0, 1, 2, 3].map(at => Reflect.apply(picker, undefined, [at]))) ===
+    JSON.stringify([0, 1, 2, 3].map(at => isCallable(picker) && Reflect.apply(picker, undefined, [at]))) ===
       JSON.stringify([
         {...face, region: 'a'},
         {...face, region: 'a', part: 2},
@@ -270,7 +268,11 @@ const panelChecks = async () => {
       remove: () => undefined
     })
   })
-  Object.defineProperty(globalThis, 'addEventListener', {configurable: true, value: () => undefined})
+  const keys = new globalThis.EventTarget()
+  Object.defineProperty(globalThis, 'addEventListener', {
+    configurable: true,
+    value: keys.addEventListener.bind(keys)
+  })
   const {parent, stage} = viewport()
   Object.assign(editor, {stage, dom: {host: parent}})
   // The control props lie on the garment, so only the front one can be hit there.
@@ -283,11 +285,15 @@ const panelChecks = async () => {
   if (!panel) {
     throw new Error('the panel needs the editor')
   }
-  /** @type {(clientX: number) => void} */
-  const click = clientX => {
-    parent.dispatchEvent(
-      Object.assign(new globalThis.Event('pointerdown'), {button: 0, clientX, clientY: 50})
-    )
+  /** @type {(type: string, clientX: number) => void} */
+  const send = (type, clientX) => {
+    parent.dispatchEvent(Object.assign(new globalThis.Event(type), {button: 0, clientX, clientY: 50}))
+  }
+  /** @type {(clientX: number, to?: number) => void} */
+  const click = (clientX, to = clientX) => {
+    send('pointerdown', clientX)
+    send('pointermove', to)
+    send('pointerup', to)
   }
   panel.toggle('badge')
   click(99)
@@ -295,13 +301,33 @@ const panelChecks = async () => {
   click(50)
   verify('only a garment face is accepted', panel.child === 'badge' && said.splice(0).length === 1)
   shown = ['cloth', 'badge']
-  click(50)
-  panel.cancel()
-  await panel.settled
-  verify(
-    'cancel during the source check writes nothing',
-    !linked() && said.length === 0 && undo.length === steps
-  )
+  click(50, 90)
+  verify('an orbit drag does not pick', panel.child === 'badge' && !linked() && said.length === 0)
+  // Escape or leaving the tab while the sources are hashed must leave the outfit alone.
+  /** @type {(leave: () => void) => Promise<void>} */
+  const interrupted = async leave => {
+    const digest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle),
+      get = () => {
+        leave()
+        return digest
+      }
+    Object.defineProperty(globalThis.crypto.subtle, 'digest', {configurable: true, get})
+    if (panel.child === undefined) {
+      panel.toggle('badge')
+    }
+    click(50)
+    await panel.settled
+    Reflect.deleteProperty(globalThis.crypto.subtle, 'digest')
+    verify('an interrupted attach writes nothing', !linked() && undo.length === steps)
+  }
+  await interrupted(() => {
+    keys.dispatchEvent(Object.assign(new globalThis.Event('keydown'), {key: 'Escape'}))
+  })
+  await interrupted(() => {
+    editor.tab = 'Body'
+  })
+  editor.tab = 'Clothing'
+  said.splice(0)
   panel.toggle('badge')
   click(50)
   await panel.settled

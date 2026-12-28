@@ -45,6 +45,7 @@ const index = z.int().nonnegative().max(39999),
     .readonly()
 
 type Face = z.infer<typeof face>
+const pickedFace = face.unwrap().omit({version: true})
 type Picked = Omit<Face, 'version'>
 interface Part {
   readonly region: string
@@ -274,7 +275,7 @@ const publishPicker = (group: unknown, itemOf: () => unknown, cutOf: () => Live[
  * @param {() => unknown} itemOf - Retrieves the current normalized layer from the solver.
  * @returns {Reader} The cut connection and read-only face review operations.
  */
-export function garmentFrames(itemOf: () => unknown): Reader {
+function garmentFrames(itemOf: () => unknown): Reader {
   let active: (Omit<Live, 'item'> & {readonly stamp: unknown}) | undefined,
     ready = false
   const connect: Reader['connect'] = (group, mesh, cut, positions) => {
@@ -318,3 +319,5 @@ export function garmentFrames(itemOf: () => unknown): Reader {
     }
   }
 }
+
+export {garmentFrames, pickedFace}

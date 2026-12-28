@@ -1,13 +1,24 @@
 import {Group, Mesh, PerspectiveCamera, Raycaster, Vector2} from 'three'
 import {z} from 'zod'
 import {isCallable, isFields} from './rigid-seat.ts'
+import {pickedFace} from './garment-frame.ts'
+import {CommandError} from '../automation/errors.js'
 import type {bindDecoration} from './surface-review.ts'
 import {attr, button, div, info, pressed} from '../app/ui.js'
 
 type Editor = Parameters<typeof bindDecoration>[0]
+type Session = Readonly<{signal: Readonly<AbortSignal>; abort: () => void}>
+type Move = (by: readonly [number, number]) => void
 type Point = Readonly<{clientX: number; clientY: number}>
-type Input = Readonly<{target: unknown; preventDefault: () => void; stopImmediatePropagation: () => void}>
+type Input = Readonly<{
+  type: string
+  target: unknown
+  preventDefault: () => void
+  stopImmediatePropagation: () => void
+}>
 const panels = new WeakMap<object, AttachPanel>(),
+  hint =
+    'Click a face on a project garment, or move the marker with the arrow keys and press Enter. Escape cancels.',
   step = 0.01,
   arrows: Readonly<Partial<Record<string, readonly [number, number]>>> = {
     ArrowDown: [0, step],
@@ -17,18 +28,12 @@ const panels = new WeakMap<object, AttachPanel>(),
   },
   // Hits this far behind the skin are on the far side of the body, as in the garment tools.
   skinSlack = 0.003,
-  bounds = z.object({left: z.number(), top: z.number(), width: z.number(), height: z.number()}),
-  face = z.object({
-    owner: z.string(),
-    region: z.string(),
-    part: z.number(),
-    triangle: z.number(),
-    sites: z.array(z.number()).readonly()
-  }),
+  // A pointer that travels further than this, in CSS pixels, is an orbit or pan drag.
+  dragSlack = 4,
+  point = z.object({clientX: z.number(), clientY: z.number()}),
   // A primary-button press. Other buttons keep the camera controls.
-  press = z.object({button: z.literal(0), clientX: z.number(), clientY: z.number()}),
-  isEditor = (value: unknown): value is Editor =>
-    isFields(value) && isCallable(value.edit) && isCallable(value.notify) && isCallable(value.error),
+  press = point.extend({button: z.literal(0)}),
+  isEditor = (value: unknown): value is Editor => isFields(value) && isCallable(value.edit),
   call = (target: unknown, name: string, ...args: readonly unknown[]): unknown => {
     const method: unknown = isFields(target) ? target[name] : undefined
     return isCallable(method) ? Reflect.apply(method, target, args) : undefined
@@ -39,98 +44,88 @@ const panels = new WeakMap<object, AttachPanel>(),
       canvas = isFields(renderer) ? renderer.domElement : undefined
     return canvas instanceof globalThis.EventTarget ? canvas : undefined
   },
+  bounds = z.object({left: z.number(), top: z.number(), width: z.number(), height: z.number()}),
   boundsOf = (canvas: unknown): z.infer<typeof bounds> | undefined =>
     bounds.safeParse(call(canvas, 'getBoundingClientRect')).data,
-  rayAt = (editor: Editor, {clientX, clientY}: Point): Raycaster | undefined => {
+  // The face under the pointer on the closest worn layer; only project garments publish one. The
+  // decoration being attached is not a target, because it often covers the face it goes on.
+  faceAt = (editor: Editor, child: string, point: Point): Readonly<{face?: unknown}> | undefined => {
     const camera = isFields(editor.stage) ? editor.stage.camera : undefined,
-      rect = boundsOf(canvasOf(editor))
-    if (!(camera instanceof PerspectiveCamera) || !rect) {
+      rect = boundsOf(canvasOf(editor)),
+      figure = isFields(editor.stage) ? editor.stage.figure : undefined,
+      skin: unknown = isFields(figure) ? figure.mesh : undefined,
+      records = call(editor.clothing, 'instances')
+    if (!(camera instanceof PerspectiveCamera) || !rect || !Array.isArray(records)) {
       return undefined
     }
     const ray = new Raycaster()
     ray.setFromCamera(
-      new Vector2((2 * (clientX - rect.left)) / rect.width - 1, 1 - (2 * (clientY - rect.top)) / rect.height),
+      new Vector2(
+        (2 * (point.clientX - rect.left)) / rect.width - 1,
+        1 - (2 * (point.clientY - rect.top)) / rect.height
+      ),
       camera
     )
-    return ray
-  },
-  // The face under the pointer on the closest worn layer. The decoration being attached is
-  // not a target, because it often covers the face it goes on.
-  faceAt = (editor: Editor, child: string, point: Point): Readonly<{face?: unknown}> | undefined => {
-    const ray = rayAt(editor, point),
-      figure = isFields(editor.stage) ? editor.stage.figure : undefined,
-      skin: unknown = isFields(figure) ? figure.mesh : undefined,
-      records = call(editor.clothing, 'instances')
-    if (!ray || !Array.isArray(records)) {
-      return undefined
-    }
-    const layers: readonly unknown[] = records
-    let closest: Readonly<{distance: number; face?: unknown}> | undefined = undefined
-    for (const layer of layers) {
-      if (isFields(layer) && isFields(layer.item) && isFields(layer.instance) && layer.item.id !== child) {
-        const {group} = layer.instance,
-          hit = group instanceof Group ? ray.intersectObject(group, true).at(0) : undefined,
-          solved: unknown = group instanceof Group ? group.userData : undefined
-        if (hit && (!closest || hit.distance < closest.distance)) {
-          closest = {
-            distance: hit.distance,
-            face: layer.item.type === 'projectGarment' ? call(solved, 'faceAt', hit.faceIndex) : undefined
-          }
-        }
-      }
-    }
-    const body = skin instanceof Mesh ? ray.intersectObject(skin, false).at(0) : undefined
-    return closest && !(body && body.distance + skinSlack < closest.distance) ? closest : undefined
+    const layers: readonly unknown[] = records,
+      groups = layers.flatMap(layer => {
+        const worn = isFields(layer) && isFields(layer.item) && layer.item.id !== child,
+          group = worn && isFields(layer.instance) ? layer.instance.group : undefined
+        return group instanceof Group ? [group] : []
+      }),
+      hit = ray.intersectObjects(groups, true).at(0),
+      body = skin instanceof Mesh ? ray.intersectObject(skin, false).at(0) : undefined
+    return hit && !(body && body.distance + skinSlack < hit.distance)
+      ? {face: call(hit.object.parent?.userData, 'faceAt', hit.faceIndex)}
+      : undefined
   }
 
 // The keyboard path: a marker over the view that the arrow keys move.
-class Reticle {
-  public readonly at: [number, number] = [0.5, 0.5]
-  readonly #marker = globalThis.document.createElement('span')
-  readonly #layer = globalThis.document.createElement('div')
-
-  public constructor(host: unknown) {
-    this.#marker.className = 'cloth-pin selected'
-    this.#layer.className = 'cloth-pins'
-    this.#layer.setAttribute('aria-hidden', 'true')
-    this.#layer.append(this.#marker)
-    call(host, 'append', this.#layer)
-    this.move([0, 0])
-  }
-
-  public move([x, y]: readonly [number, number]): void {
-    this.at[0] = Math.max(0, Math.min(1, this.at[0] + x))
-    this.at[1] = Math.max(0, Math.min(1, this.at[1] + y))
-    this.#marker.style.left = `${String(this.at[0] * 100)}%`
-    this.#marker.style.top = `${String(this.at[1] * 100)}%`
-  }
-
-  public remove(): void {
-    this.#layer.remove()
+function reticle(editor: Editor): Readonly<{at: [number, number]; move: Move; remove: () => void}> {
+  const at: [number, number] = [0.5, 0.5],
+    marker = globalThis.document.createElement('span'),
+    layer = globalThis.document.createElement('div'),
+    move: Move = ([x, y]) => {
+      at[0] = Math.max(0, Math.min(1, at[0] + x))
+      at[1] = Math.max(0, Math.min(1, at[1] + y))
+      marker.style.left = `${String(at[0] * 100)}%`
+      marker.style.top = `${String(at[1] * 100)}%`
+    }
+  marker.className = 'cloth-pin selected'
+  layer.className = 'cloth-pins'
+  layer.setAttribute('aria-hidden', 'true')
+  layer.append(marker)
+  call(isFields(editor.dom) ? editor.dom.host : undefined, 'append', layer)
+  move([0, 0])
+  return {
+    at,
+    move,
+    remove: (): void => {
+      layer.remove()
+    }
   }
 }
 
-/**
- * Attach and Detach for the Clothing panel, through the same connector as the assistant tool.
- * While armed, a viewport click or Enter under the keyboard marker picks a garment face, and
- * Escape cancels. Cancel also revokes a binding whose source check is still running.
- */
+// Attach and Detach, through the same connector as the assistant tool. While armed, a viewport click
+// or Enter under the keyboard marker picks a face. Cancel also revokes a binding still being hashed.
 class AttachPanel {
   readonly #editor: Editor
   // The decoration waiting for its face, if Attach is armed.
   public child: string | undefined
   // Settles when the last click has attached or been refused.
   public settled = Promise.resolve()
-  #grant = new globalThis.AbortController()
-  #picking = new globalThis.AbortController()
-  #marker: Reticle | undefined
+  // Set by Detach, so the rebuilt panel takes focus back.
+  public refocus: string | undefined
+  // Ends the listeners and revokes the grant: cancel, or the end of one binding.
+  #session = new globalThis.AbortController()
+  #from: z.infer<typeof press> | undefined
+  #marker: ReturnType<typeof reticle> | undefined
 
   public constructor(editor: Editor) {
     this.#editor = editor
   }
 
   public cancel(): void {
-    this.#grant.abort()
+    this.#session.abort()
     this.#disarm()
   }
 
@@ -149,7 +144,11 @@ class AttachPanel {
       // A click leaves no window for the outfit to go stale, and reading its version would
       // pack the link, so a broken garment could never be detached.
       const grant = new globalThis.AbortController().signal
-      unbindDecoration(this.#editor, {child, expected: 'panel', version: () => 'panel', grant})
+      this.refocus = child
+      const guard = (): void => {
+        grant.throwIfAborted()
+      }
+      unbindDecoration(this.#editor, {child, expected: 'panel', version: () => 'panel', grant, guard})
       call(this.#editor, 'notify', 'Decoration detached.')
     } catch (error) {
       call(this.#editor, 'error', error)
@@ -157,7 +156,6 @@ class AttachPanel {
   }
 
   #disarm(): void {
-    this.#picking.abort()
     this.#marker?.remove()
     this.#marker = undefined
     if (this.child !== undefined) {
@@ -173,13 +171,14 @@ class AttachPanel {
     if (!canvas || !(parent instanceof globalThis.EventTarget)) {
       return
     }
-    this.#grant = new globalThis.AbortController()
-    this.#picking = new globalThis.AbortController()
+    this.#session = new globalThis.AbortController()
     this.child = child
-    this.#marker = new Reticle(isFields(this.#editor.dom) ? this.#editor.dom.host : undefined)
-    const options = {capture: true, signal: this.#picking.signal}
+    this.#marker = reticle(this.#editor)
+    const options = {capture: true, signal: this.#session.signal}
     // The parent's capture listener runs before the garment tools on the canvas.
-    parent.addEventListener('pointerdown', this.#click, options)
+    for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
+      parent.addEventListener(type, this.#pointer, options)
+    }
     globalThis.addEventListener('keydown', this.#key, options)
     call(this.#editor, 'panel', true)
     Reflect.set(canvas, 'tabIndex', 0)
@@ -187,23 +186,31 @@ class AttachPanel {
   }
 
   // The connector and the version token load on first use, like the assistant's outfit tools.
-  async #bind(child: string, picked: unknown, grant: Readonly<AbortSignal>): Promise<void> {
+  async #bind(child: string, picked: unknown, session: Session): Promise<void> {
+    const grant = session.signal,
+      // Throws once cancelled, or once the person has moved on while the sources were hashed.
+      guard = (): void => {
+        grant.throwIfAborted()
+        if (this.#editor.tab !== 'Clothing' || this.#editor.comparing === true) {
+          throw new CommandError('Finish the active edit first.')
+        }
+      }
     try {
       const [{versionOf}, {bindDecoration}] = await Promise.all([
           import('../automation/outfit.js'),
           import('./surface-review.ts')
         ]),
         version = (): string => String(versionOf(this.#editor))
-      if (!grant.aborted) {
-        const command = {child, expected: version(), version, grant, face: face.parse(picked)}
-        await bindDecoration(this.#editor, command)
-        call(this.#editor, 'notify', 'Decoration attached.')
-      }
+      guard()
+      const command = {child, expected: version(), version, grant, guard, face: pickedFace.parse(picked)}
+      await bindDecoration(this.#editor, command)
+      call(this.#editor, 'notify', 'Decoration attached.')
     } catch (error) {
       if (!grant.aborted) {
         call(this.#editor, 'error', error)
       }
     }
+    session.abort()
   }
 
   // Whether the point was on a worn layer. Empty space keeps orbit and pan.
@@ -214,18 +221,25 @@ class AttachPanel {
       return false
     }
     if (hit.face === undefined) {
-      call(this.#editor, 'notify', 'Click a face on a project garment.')
+      call(this.#editor, 'notify', hint)
     } else {
       this.#disarm()
-      this.settled = this.#bind(child, hit.face, this.#grant.signal)
+      this.settled = this.#bind(child, hit.face, this.#session)
     }
     return true
   }
 
-  readonly #click = (event: Input): void => {
-    if (this.#choose(press.safeParse(event).data)) {
-      event.preventDefault()
-      event.stopImmediatePropagation()
+  // Pick on release, so a drag from a garment still orbits and pans.
+  readonly #pointer = (event: Input): void => {
+    const to = point.safeParse(event).data,
+      from = this.#from
+    if (event.type === 'pointerdown') {
+      this.#from = press.safeParse(event).data
+    } else if (from && to && Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > dragSlack) {
+      this.#from = undefined
+    } else if (from && event.type === 'pointerup') {
+      this.#from = undefined
+      this.#choose(to)
     }
   }
 
@@ -261,6 +275,9 @@ function surfaceAttach(editor: unknown): AttachPanel | undefined {
   return panel
 }
 
+// The garment tools stand aside while a face is picked, so a drag moves the camera.
+const picking = (editor: unknown): boolean => isFields(editor) && panels.get(editor)?.child !== undefined
+
 // Detach stays available when the link or its garment is broken.
 function surfaceControls(editor: unknown, item: unknown): unknown {
   const panel = isFields(editor) ? panels.get(editor) : undefined
@@ -288,18 +305,17 @@ function surfaceControls(editor: unknown, item: unknown): unknown {
       'secondary small'
     )
   pressed(toggle, armed)
+  if (panel.refocus === id) {
+    // After the panel is in the document.
+    globalThis.queueMicrotask(() => {
+      panel.refocus = undefined
+      call(toggle, 'focus')
+    })
+  }
   if (isFields(toggle)) {
     Reflect.set(toggle, 'disabled', item.visible === false)
   }
-  const hint: unknown = armed
-    ? attr(
-        info(
-          'Click a face on a project garment, or move the marker with the arrow keys and press Enter. Escape cancels.'
-        ),
-        {role: 'status'}
-      )
-    : false
-  return div('stack', toggle, hint)
+  return div('stack', toggle, armed && attr(info(hint), {role: 'status'}))
 }
 
-export {surfaceAttach, surfaceControls}
+export {picking, surfaceAttach, surfaceControls}
