@@ -5,6 +5,7 @@ import {once} from 'node:events'
 import {
   BoxGeometry,
   BufferGeometry,
+  Color,
   DirectionalLight,
   Group,
   Mesh,
@@ -21,6 +22,7 @@ import {
   Vector3,
   WebGPURenderer
 } from 'three/webgpu'
+import {context} from 'three/tsl'
 import GTAONode from 'three/addons/tsl/display/GTAONode.js'
 import {bindControls, bindLive} from './controls.ts'
 import {framing} from './framing.js'
@@ -753,6 +755,7 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
     camera = new PerspectiveCamera(31),
     target = new Vector3(0, 1, 0)
   addClassicLamps(scene)
+  scene.background = new Color(0)
   const classic = [...scene.children]
   const studio = {present: record('present'), renderSample: record('sample'), resize: record('resize')}
   const look = new PortraitLook(renderer, scene, camera, studio)
@@ -806,16 +809,35 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
     (/** @type {Readonly<{mock: Readonly<{callCount: () => number}>}>} */ spy) => spy.mock.callCount()
   )
   assert.deepEqual(counts, [2, 1, 1, 1])
-  // A draw that throws part way must not leave the renderer set up for the look's pass.
+  // A draw that throws inside a shadow or occlusion pass must not leave Three's pass state behind.
+  const drawState = () => [
+    scene.background,
+    scene.backgroundNode,
+    scene.overrideMaterial,
+    scene.matrixWorldAutoUpdate,
+    renderer.getRenderObjectFunction(),
+    renderer.getClearColor(new Color()).getHex(),
+    renderer.getClearAlpha(),
+    renderer.contextNode,
+    renderer.outputColorSpace
+  ]
+  const clean = drawState()
   t.mock.method(RenderPipeline.prototype, 'render', () => {
     renderer.outputColorSpace = 'srgb-linear'
+    scene.background = null
+    scene.backgroundNode = null
+    scene.overrideMaterial = new MeshBasicMaterial()
+    scene.matrixWorldAutoUpdate = false
+    renderer.setRenderObjectFunction(record('shadow'))
+    renderer.setClearColor(0xffffff, 0.5)
+    renderer.contextNode = context()
     throw new Error('No shader')
   })
   look.on()
   assert.throws(() => {
     look.draw(512)
   })
-  assert.equal(renderer.outputColorSpace, 'srgb')
+  assert.deepEqual(drawState(), clean)
   look.off()
   assert.deepEqual(new Set(scene.children), new Set(classic))
   assert.deepEqual([stand(), camera.fov, look.active], [2, 31, false])

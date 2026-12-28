@@ -6,6 +6,7 @@ import {
   MeshPhysicalMaterial,
   PassNode,
   PerspectiveCamera,
+  RendererUtils,
   RenderPipeline,
   type Scene,
   Vector3,
@@ -201,15 +202,20 @@ class PortraitLook {
       return
     }
     const renderer = this.#renderer
-    const {outputColorSpace, toneMapping} = renderer
+    const scene = this.#scene
+    const {contextNode} = renderer
+    const {matrixWorldAutoUpdate} = scene
     renderer.setSize(side, side)
+    const rendererState = RendererUtils.saveRendererState(renderer)
+    const sceneState = RendererUtils.saveSceneState(scene)
     try {
       this.#applied.pipeline.render()
     } finally {
-      // Three puts these back only when a draw succeeds.
-      Object.assign(renderer, {outputColorSpace, toneMapping})
-      renderer.setRenderTarget(null)
-      renderer.setMRT(null)
+      // Three's output, scene, shadow and occlusion passes put these back only when a draw succeeds.
+      RendererUtils.restoreRendererState(renderer, rendererState)
+      RendererUtils.restoreSceneState(scene, sceneState)
+      renderer.contextNode = contextNode
+      scene.matrixWorldAutoUpdate = matrixWorldAutoUpdate
     }
   }
 
