@@ -10,14 +10,18 @@ import {
   Group,
   Mesh,
   MeshBasicMaterial,
+  MeshBasicNodeMaterial,
   MeshPhysicalMaterial,
+  MeshPhysicalNodeMaterial,
   MeshStandardMaterial,
   PassNode,
   PerspectiveCamera,
+  PlaneGeometry,
   RenderPipeline,
   Scene,
   Skeleton,
   SkinnedMesh,
+  SphereGeometry,
   Texture,
   Vector3,
   WebGPURenderer
@@ -25,9 +29,12 @@ import {
 import {context} from 'three/tsl'
 import GTAONode from 'three/addons/tsl/display/GTAONode.js'
 import {bindControls, bindLive} from './controls.ts'
+import {dressEyes} from './eye.ts'
+import {eyeFrame, lidMargins} from './eye-lids.ts'
 import {framing} from './framing.js'
 import {addClassicLamps} from './lighting.ts'
 import {bindPortrait, PortraitLook} from './portrait.ts'
+import {dressSkin} from './skin.ts'
 import {reflectionSession} from './reflection-session.js'
 import {lifetime} from './lifetime.js'
 import {releaseScene} from './scene-resources.js'
@@ -763,8 +770,10 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   const strands = new MeshPhysicalMaterial({anisotropy: 1}),
     hair = new Mesh(new BoxGeometry(), strands)
   const lashes = new Mesh(new BoxGeometry(), new MeshStandardMaterial({transparent: true}))
-  scene.add(hair, lashes)
-  classic.push(hair, lashes)
+  const surface = new MeshStandardMaterial({name: 'Character surface'}),
+    body = new Mesh(new BoxGeometry(), surface)
+  scene.add(hair, lashes, body)
+  classic.push(hair, lashes, body)
   const flags = () => [renderer.shadowMap.enabled, hair.castShadow, hair.receiveShadow, lashes.castShadow]
   const untouched = flags()
   const rebuilt = t.mock.method(lashes.material, 'dispose')
@@ -780,7 +789,8 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   assert.deepEqual(calls.splice(0), ['present', 'sample', 'resize'])
   look.on()
   look.on()
-  assert.equal(scene.children.length, 7)
+  assert.equal(scene.children.length, 8)
+  assert.ok(body.material !== surface)
   assert.deepEqual(flags(), [true, true, true, false])
   const lamp = scene.children.find(
     (/** @type {Readonly<{castShadow: boolean, type: string}>} */ child) =>
@@ -790,7 +800,7 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   const dropped = t.mock.method(lamp.shadow, 'dispose')
   const calm = hair.material
   assert.ok(calm !== strands && calm.anisotropy === 0 && calm.specularIntensity === 0)
-  assert.equal(new Set([...classic, ...scene.children]).size, 10)
+  assert.equal(new Set([...classic, ...scene.children]).size, 11)
   const back = stand()
   assert.ok(camera.fov === 20 && back > 3.1 && back < 3.2)
   // The key keeps its direction from the lit target, and its shadow map covers what is framed.
@@ -803,7 +813,7 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   assert.deepEqual([calls, sizes, drawn], [[], [1024], 1])
   look.off()
   look.off()
-  assert.ok(hair.material === strands && strands.anisotropy === 1)
+  assert.ok(hair.material === strands && strands.anisotropy === 1 && body.material === surface)
   assert.deepEqual(flags(), untouched)
   const counts = [freed, occlusion, dropped, rebuilt].map(
     (/** @type {Readonly<{mock: Readonly<{callCount: () => number}>}>} */ spy) => spy.mock.callCount()
@@ -839,9 +849,43 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   })
   assert.deepEqual(drawState(), clean)
   look.off()
+  assert.equal(body.material, surface)
   assert.deepEqual(new Set(scene.children), new Set(classic))
   assert.deepEqual([stand(), camera.fov, look.active], [2, 31, false])
   assert.throws(() => new PortraitLook(null, scene, camera, studio), TypeError)
+})
+
+await test('only eyeballs with lids around them change material, and get the original back', t => {
+  const globe = new SphereGeometry(0.01309, 32, 16),
+    position = globe.getAttribute('position'),
+    uv = globe.getAttribute('uv')
+  for (let at = 0; at < uv.count; at += 1) {
+    uv.setXY(at, position.getX(at) / 0.02618 + 0.5, position.getY(at) / 0.02618 + 0.5)
+  }
+  const original = new MeshStandardMaterial({name: 'Cornea and iris'}),
+    eye = new Mesh(globe, original),
+    skin = new MeshStandardMaterial({name: 'Character surface'}),
+    lids = [0.012, -0.012].map(
+      height => new Mesh(new PlaneGeometry(0.04, 0.016).translate(0, height, 0.014), skin)
+    ),
+    scene = new Scene().add(eye)
+  dressEyes(scene)()
+  assert.equal(eye.material, original)
+  scene.add(...lids)
+  const freed = t.mock.method(MeshBasicNodeMaterial.prototype, 'dispose')
+  const restore = dressEyes(scene)
+  assert.ok(eye.material !== original && lids[0]?.material === skin)
+  assert.ok(Object.hasOwn(Reflect.getPrototypeOf(eye.material) ?? {}, 'setupAmbientOcclusion'))
+  const middle = lidMargins(lids, eyeFrame(eye))?.margins[16]
+  assert.ok(middle && Math.abs(middle.x - 4) < 0.01 && Math.abs(middle.y + 4) < 0.01)
+  restore()
+  assert.deepEqual([eye.material === original, freed.mock.callCount()], [true, 1])
+  const broken = Object.defineProperty(original.clone(), 'map', {
+    get: () => assert.fail('broken eye')
+  })
+  scene.add(new Mesh(globe, broken))
+  assert.throws(() => dressEyes(scene), /broken eye/u)
+  assert.equal(eye.material, original)
 })
 
 await test('the portrait box applies and removes the look, and unticks itself when it fails', t => {
@@ -896,4 +940,43 @@ await test('the portrait box applies and removes the look, and unticks itself wh
   assert.deepEqual([box.checked, note.textContent], [false, 'Portrait look unavailable.'])
   owner.close()
   assert.deepEqual(calls, ['off'])
+})
+
+await test('only the standard skin material changes, all or nothing, and comes back freed', t => {
+  const bumps = new Texture()
+  const original = new MeshStandardMaterial({
+    name: 'Character surface',
+    map: new Texture(),
+    normalMap: bumps,
+    aoMap: bumps
+  })
+  const cloth = new MeshStandardMaterial({name: 'jersey'}),
+    coated = new MeshPhysicalMaterial({name: 'Character surface'}),
+    flat = new MeshBasicMaterial({name: 'Character surface'})
+  const wear = (/** @type {Readonly<{name: string}>} */ material) =>
+    Object.assign(new Mesh(new BoxGeometry()), {material})
+  const meshes = [wear(original), wear(original), wear(cloth), wear(coated), wear(flat)]
+  const scene = new Scene().add(...meshes)
+  const worn = () => meshes.map((/** @type {Readonly<{material: unknown}>} */ mesh) => mesh.material)
+  const before = worn()
+  const freed = t.mock.method(MeshPhysicalNodeMaterial.prototype, 'dispose')
+  const restore = dressSkin(scene)
+  const [first, second, ...rest] = worn()
+  assert.ok(first instanceof MeshPhysicalNodeMaterial && first === second)
+  assert.deepEqual(
+    [first.name, first.map, first.normalMap, first.aoMap, first.ior],
+    [original.name, original.map, bumps, bumps, 1.4]
+  )
+  assert.ok(first.normalNode && first.outputNode)
+  assert.deepEqual(rest, before.slice(2))
+  restore()
+  assert.deepEqual(worn(), before)
+  assert.equal(freed.mock.callCount(), 1)
+  // A material that fails to build leaves every mesh as it was.
+  const broken = Object.defineProperty(original.clone(), 'map', {
+    get: () => assert.fail('broken skin')
+  })
+  scene.add(new Mesh(new BoxGeometry(), broken))
+  assert.throws(() => dressSkin(scene), /broken skin/u)
+  assert.deepEqual(worn(), before)
 })

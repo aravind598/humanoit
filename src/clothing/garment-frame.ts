@@ -71,7 +71,7 @@ interface Refusal {
   readonly reason: string
 }
 type Motion = Refusal | {readonly kind: 'ready'; readonly transform: Matrix4}
-type Review = Refusal | {readonly kind: 'reviewed'; readonly sample: () => Motion}
+type Review = Refusal | {readonly kind: 'reviewed'; readonly sample: (displayed?: Points) => Motion}
 
 const owns = (geometry: unknown, positions: Points, indices: Points): boolean => {
     if (!(geometry instanceof BufferGeometry)) {
@@ -228,7 +228,7 @@ function reviewFace(read: () => Live | undefined, request: unknown, resolve: Out
     return refuse('The rest triangle has no stable frame.')
   }
   const inverse = rest.clone().invert()
-  const sample = (): Motion => {
+  const sample = (displayed?: Points): Motion => {
     const live = read()
     if (
       !live ||
@@ -239,11 +239,14 @@ function reviewFace(read: () => Live | undefined, request: unknown, resolve: Out
     ) {
       return refuse('The surface changed. Review the attachment again.')
     }
-    const next = basis(live.positions, corners)
+    const next = basis(displayed ?? live.positions, corners)
     if (!next) {
       return refuse('The moving triangle has no stable frame.')
     }
-    return {kind: 'ready', transform: next.multiply(inverse)}
+    const transform = next.multiply(inverse)
+    // Inversion rounds the affine row of a tilted face. The pose reader requires it exactly.
+    transform.elements[15] = 1
+    return {kind: 'ready', transform}
   }
   const first = sample()
   return first.kind === 'unavailable' ? first : {kind: 'reviewed', sample}

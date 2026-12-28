@@ -5,6 +5,7 @@ import {normals} from '../../math/mesh.js'
 import {optimizer} from '../fit-step.js'
 import {applySkin,residuals,solverCounts} from '../fit-skeleton.js'
 import {extendSeam} from '../fit-template.js'
+import {closeLips} from './lip-line.ts'
 import {estimateEnds} from '../fit-volume.js'
 import {faceVertexCount,maskNames} from './presets.js'
 import {missedScan,scanSurface as prepareSurface} from './missed-scan.ts'
@@ -256,6 +257,7 @@ export function scanFitter(b,bytes){
       }
     }
     const {state,raw,rest,blend,centers}=frame
+    closeLips(b,cfg,()=>applySkin(state,rest,blend,offsets(true)),faceDeltaCm,detail,extendSeam)
     const positions=faceDeltaCm?applySkin(state,rest,blend,faceDeltaCm):frame.positions
     const reconstructed=applySkin(state,rest,blend,offsets(true))
     const posed=rig.capture(state,centers)

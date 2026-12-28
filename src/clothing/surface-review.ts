@@ -15,12 +15,13 @@ type Port = Parameters<SurfaceAttachmentEdit['prepare']>[1]
 type Layer = Parameters<Port['observe']>[0]
 type Face = Pick<SurfaceAttachment, 'owner' | 'region' | 'part' | 'triangle'> &
   Readonly<{sites: readonly number[]}>
-// `version` reads the current outfit token at every step. `grant` aborts with editor control.
+// `version` reads the outfit token. `grant` ends with control; `guard` throws once cancelled or busy.
 type Command = Readonly<{
   child: string
   expected: string
   version: () => string
   grant: Readonly<Pick<AbortSignal, 'aborted'>>
+  guard: () => void
 }>
 
 // The writable position and index buffers of a layer that is on screen.
@@ -34,10 +35,6 @@ const buffers = (layer: unknown): readonly [object, object] | undefined => {
     const position: unknown = geometry.getAttribute('position'),
       indices = geometry.getIndex()?.array
     return position instanceof BufferAttribute && indices ? [position.array, indices] : undefined
-  },
-  wornItems = ({s}: Editor): readonly unknown[] => {
-    const items: unknown = isFields(s) && isFields(s.wardrobe) ? s.wardrobe.items : undefined
-    return Array.isArray(items) ? items : []
   },
   // The same face reader and rigid child that playback uses, after the last ordinary solve.
   observe = (session: Editor, face: Face, pair: readonly [Layer, Layer]): ReturnType<Port['observe']> => {
@@ -62,7 +59,7 @@ const buffers = (layer: unknown): readonly [object, object] | undefined => {
       token = globalThis.crypto.randomUUID(),
       review: unknown =
         owner && isCallable(owner.reviewFace)
-          ? owner.reviewFace({...face, version: token}, () => ({version: token, items: wornItems(session)}))
+          ? owner.reviewFace({...face, version: token}, () => ({version: token, items: pair}))
           : undefined,
       sample: unknown = isFields(review) && isCallable(review.sample) ? review.sample() : undefined,
       pose: unknown =
@@ -122,14 +119,12 @@ async function bindDecoration(session: Editor, command: Command & Readonly<{face
           sites: [...face.sites],
           version: 1,
           source: {parent, child: rigid},
-          restOffset: {
-            translation: [...bound.restOffset.translation],
-            rotation: [...bound.restOffset.rotation]
-          }
+          restOffset: globalThis.structuredClone(bound.restOffset)
         })
       }
     }
   )
+  command.guard()
   edit.bind()
 }
 

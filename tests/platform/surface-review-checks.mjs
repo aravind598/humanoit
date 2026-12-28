@@ -139,6 +139,7 @@ const editor = Object.assign(world, {
   origin: null,
   /** @type {unknown} */
   pending: null,
+  comparing: false,
   tab: 'Clothing',
   undo,
   redo,
@@ -167,9 +168,10 @@ const editor = Object.assign(world, {
   }
 })
 
+let client = new globalThis.AbortController()
 /** @type {(name: string, args: Readonly<Record<string, unknown>>) => Promise<Record<string, unknown>>} */
 const call = async (name, args) => {
-  const {signal} = new globalThis.AbortController(),
+  const {signal} = client,
     result = await runSessionCommand(editor, session, {args, name, progress: undefined, signal})
   return result
 }
@@ -333,11 +335,37 @@ const checks = async () => {
   editor.pending = {}
   await refuses('Finish the active edit', {...request, face})
   editor.pending = null
+  Object.assign(records.get('cloth')?.instance.group ?? {}, {visible: false})
+  await refuses('unavailable', {...request, face})
+  solve()
+  // A cancelled call or a busy editor during the source hash must not write.
+  const {subtle} = globalThis.crypto,
+    digest = subtle.digest.bind(subtle)
+  /** @type {(reason: string, interrupt: () => void) => Promise<void>} */
+  const interrupted = async (reason, interrupt) => {
+    const get = () => {
+      interrupt()
+      return digest
+    }
+    Object.defineProperty(subtle, 'digest', {configurable: true, get})
+    await refuses(reason, {...request, face})
+    Reflect.deleteProperty(subtle, 'digest')
+  }
+  await interrupted('abort', () => {
+    client.abort()
+  })
+  client = new globalThis.AbortController()
+  await interrupted('Exit comparison', () => {
+    editor.comparing = true
+  })
+  editor.comparing = false
   const reply = await call(tool, {id: 'badge', version: current, face})
   verify('bind writes one step', linked() && reply['version'] !== current && undo.length === 1)
   await follows(rest)
-  verify('bind does not move the decoration', !close(rest, atBind) && close(drawn('badge'), atBind))
-  verify('bind leaves ten neighbors', neighbors() === beside)
+  verify(
+    'bind moves nothing',
+    !close(rest, atBind) && close(drawn('badge'), atBind) && neighbors() === beside
+  )
   await refuses('not one you can undo', {tool}, 'humanoit_undo_edit')
   await refuses('Unbind the existing', {id: 'badge', version: reply['version'], face})
   const bound = JSON.stringify(editor.s)

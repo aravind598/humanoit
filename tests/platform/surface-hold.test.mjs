@@ -84,10 +84,12 @@ const previews = () => {
   solver.preview(records)
   verify('direct sculpt preview hides a newly linked worn ID', !badge.group.visible && solver.previewing())
   verify('never reveal hidden neighbors', !spare.group.visible)
-  solver.frame({}, records, {preview: {}})
-  verify('hidden live status does not describe cached playback', !solver.unavailable(plain.id))
   solver.frame({}, records)
   verify('a full frame ends the temporary preview', !solver.previewing())
+  verify(
+    'an unsolved child is unavailable in every mode',
+    solver.unavailable(plain.id) && !solver.placed(plain.id)
+  )
   badge.group.visible = true
   solver.frame({bodyEditing: true}, records)
   verify('early body-edit return hides the previously posed child', !badge.group.visible)

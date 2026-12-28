@@ -110,18 +110,18 @@ class Outfit extends OutfitMesh {
    */
   #validator
 
-  /** @readonly @type {Readonly<{aborted: boolean}>} */
-  #grant
+  /** @readonly @type {Readonly<{grant: Readonly<{aborted: boolean}>, guard: () => void}>} */
+  #lifetime
 
   /**
    * @param {ConstructorParameters<typeof OutfitMesh>[0]} ctx - Native editor after access checks.
    * @param {typeof validate} validator - Checks declared below this class.
-   * @param {Readonly<{aborted: boolean}>} grant - Aborts when editor control ends.
+   * @param {Readonly<{grant: Readonly<{aborted: boolean}>, guard: () => void}>} lifetime - Write checks.
    */
-  constructor(ctx, validator, grant) {
+  constructor(ctx, validator, lifetime) {
     super(ctx)
     this.#validator = validator
-    this.#grant = grant
+    this.#lifetime = lifetime
   }
 
   /**
@@ -199,7 +199,7 @@ class Outfit extends OutfitMesh {
     if (Boolean(face) === Boolean(detach)) {
       throw new CommandError('Send either face or detach.')
     }
-    const command = {child: id, expected: version, grant: this.#grant, version: () => String(versionOf(this.context))}
+    const command = {...this.#lifetime, child: id, expected: version, version: () => String(versionOf(this.context))}
     if (face) {
       await bindDecoration(this.context, {...command, face})
     } else {
@@ -314,10 +314,10 @@ function validate(item,{region,shader,changes,index,visible,baseCoverage},count)
  * @param {ConstructorParameters<typeof OutfitMesh>[0]} ctx - Native editor after access checks.
  * @param {Name} name - Registered command.
  * @param {Inputs[Name]} args - Arguments validated by editor.js.
- * @param {Readonly<{signal: Readonly<Pick<AbortSignal, 'aborted'>>,
- *   transfer?: Readonly<Pick<AbortSignal, 'aborted'>>}>} options - Command lifetimes.
+ * @param {Readonly<{signal: Readonly<Pick<AbortSignal, 'aborted'>>, guard: () => void,
+ *   transfer?: Readonly<Pick<AbortSignal, 'aborted'>>}>} options - Command lifetimes and late check.
  * @returns {object} The dispatcher validates the result before returning it to the client.
  */
-export function run(ctx,name,args,{signal,transfer=signal}){
-  return new Outfit(ctx, validate, transfer).dispatch(name, args)
+export function run(ctx,name,args,{signal,guard,transfer:grant=signal}){
+  return new Outfit(ctx, validate, {grant, guard}).dispatch(name, args)
 }

@@ -90,7 +90,7 @@ const scene = async () => {
     positions
   )
   live.finish()
-  return {solver, records, parent, child, owner, layer, state, frame, live, positions, region}
+  return {solver, records, parent, child, owner, layer, state, frame, live, positions, region, root}
 }
 
 /** @param {boolean} reverse */
@@ -157,6 +157,104 @@ const verifyOrder = async reverse => {
   return {solver, items, child, parent, records, solve, pending, positions, state, layer}
 }
 
+// Cached playback hides the live parent. Only its own drawn copy may drive the decoration.
+const cached = async () => {
+  const {solver, records, parent, child, owner, layer, state, frame, positions, root} = await scene(),
+    items = [parent, child],
+    group = new Group(),
+    drawn = new BufferGeometry()
+      .setAttribute('position', new BufferAttribute(positions.slice(), 3))
+      .setIndex(new BufferAttribute(new Uint32Array(piece().indices), 1)),
+    copy = new Mesh(drawn),
+    shown = new BufferAttribute(
+      Float32Array.from(positions, (v, i) => (i % 3 === 0 ? v + 0.5 : v)),
+      3
+    ),
+    preview = {preview: {group}},
+    redraw = new Promise(resolve => {
+      solver.connect(() => {
+        resolve(true)
+      })
+    }),
+    solve = /** @param {unknown} pose */ pose => {
+      solver.begin(items, records)
+      owner.group.visible = false
+      layer.group.visible = true
+      solver.withhold(state.child, layer)
+      solver.finish(records, pose)
+    },
+    pending = () => solver.unavailable(child.id) && !layer.group.visible
+  copy.userData.previewGarmentId = parent.id
+  drawn.setAttribute('position', shown)
+  group.add(copy)
+  root.add(group)
+  // The substituted child boundary expects one frame object.
+  Object.assign(frame, preview)
+  solve(frame)
+  await redraw
+  solve(frame)
+  verify('follows the drawn parent', !pending() && Math.abs(state.movement - 0.5) < 1e-6)
+  const index = drawn.getIndex()
+  drawn.setIndex(new BufferAttribute(Uint32Array.from([0, 2, 1]), 1))
+  solve(frame)
+  verify('reordered cached triangles', pending())
+  drawn.setIndex(index)
+  drawn.setAttribute('position', new BufferAttribute(new Float32Array(12), 3))
+  solve(frame)
+  verify('another cached vertex count', pending())
+  drawn.setAttribute('position', new BufferAttribute(new Float32Array(9), 3))
+  solve(frame)
+  verify('collapsed cached face', pending())
+  drawn.setAttribute('position', shown)
+  copy.visible = false
+  solve(frame)
+  verify('withheld cached parent', pending())
+  copy.visible = true
+  group.add(copy.clone())
+  solve(frame)
+  verify('ambiguous cached parent', pending())
+  group.remove(...group.children.slice(1))
+  solve(frame)
+  verify('cached playback recovers', !pending())
+  solve({})
+  verify('a hidden parent outside playback stays unavailable', pending())
+  solver.clear()
+}
+
+// A tilted face's inverse is not exactly affine. The strict pose reader needs the exact row.
+const tilted = async () => {
+  const {parent} = await outfit(),
+    positions = Float32Array.from([125, 70, 0, -125, 70, 0, 125, 180, 15], mm => mm / 1000),
+    indices = new Uint32Array([2, 1, 0]),
+    item = {
+      ...parent,
+      geometry: {
+        version: 1,
+        parts: [{region: 'panel', positions: [125, 70, 0, -125, 70, 0, 125, 180, 15], indices: [2, 1, 0]}]
+      }
+    },
+    live = garmentFrames(() => item),
+    mesh = new Mesh(
+      new BufferGeometry()
+        .setAttribute('position', new BufferAttribute(positions, 3))
+        .setIndex(new BufferAttribute(indices, 1))
+    ),
+    group = new Group().add(mesh)
+  live.connect(
+    group,
+    mesh,
+    {positions: positions.slice(), indices, regions: ['panel', 'panel', 'panel']},
+    positions
+  )
+  live.finish()
+  const face = live.review(
+    {owner: item.id, version: 'v', region: 'panel', part: 0, triangle: 0, sites: [2, 1, 0]},
+    () => ({version: 'v', items: [item]})
+  )
+  const motion = face.kind === 'reviewed' ? face.sample() : undefined
+  verify('exact affine row', motion?.kind === 'ready' && motion.transform.elements[15] === 1)
+}
+
 const checks = async () => {
   const first = await verifyOrder(false)
   first.solver.clear()
@@ -183,6 +281,8 @@ const checks = async () => {
     solver.withhold(state.child, layer) && solver.restored(state.child, layer)
   )
   solver.clear()
+  await cached()
+  await tilted()
 }
 
 export default checks()

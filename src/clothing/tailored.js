@@ -10,6 +10,7 @@ import {contactPanels,supportsPullover} from './pullover-contact.js'
 import {restFit} from './rest-fit.js'
 import {sweaterBody,bindSweaterCollar} from './sweater-body.js'
 import {sweaterSleeves} from './sweater-sleeves.js'
+import {clearCollar} from './collar-clearance.ts'
 import {BufferAttribute,BufferGeometry,Group,Mesh,Vector3} from 'three'
 import {cutKey,drapeKey,fitKey,fullFitKey,readDrape} from './drape.js'
 import {bind} from './tailored-bind.js'
@@ -173,6 +174,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     prepared=null
     ref=initial?.ref??fittingPose(body,model,canonical)
     const next=initial?.cut??cutPanels(body,ref,item,cuts[item.type])
+    clearCollar(item, next, body, ref)
     const geo=new BufferGeometry()
     const materials=next.groups.map(({name,start,count},i)=>{
       geo.addGroup(start,count,i)
