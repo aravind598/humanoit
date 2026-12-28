@@ -104,8 +104,20 @@ const useTemplatePose = async (
  * The last guard before an export: 5.9 pose data is never written into a 2.5
  * file, whichever build read it in.
  */
-const guardExport = async (layers: unknown, table: unknown, pin: string = BODY_POSE): Promise<void> => {
-  if (typeof layers !== 'object' || layers === null || !('rbfb' in layers)) {
+const guardExport = async (
+  layers: unknown,
+  table: unknown,
+  native: unknown,
+  pin: string = BODY_POSE
+): Promise<void> => {
+  // Without layers kept from an import, the export already holds the template's.
+  if (
+    native === null ||
+    native === undefined ||
+    typeof layers !== 'object' ||
+    layers === null ||
+    !('rbfb' in layers)
+  ) {
     return
   }
   const print = await fingerprint(bytesOf(layers.rbfb))

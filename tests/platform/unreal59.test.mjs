@@ -147,12 +147,16 @@ const checkSolvers = async () => {
   check(poseNote({info: quiet}) === null, 'An exact import keeps the usual message.')
   const posePin = await fingerprint(words([7]))
   const written = {rbfb: words([7])}
-  await guardExport(written, {rbfb: template}, posePin)
+  await guardExport(written, {rbfb: template}, written, posePin)
   check(written.rbfb === template, 'An export never writes 5.9 pose data.')
   const other = words([6])
   const untouched = {rbfb: other}
-  await guardExport(untouched, {rbfb: template}, posePin)
+  await guardExport(untouched, {rbfb: template}, untouched, posePin)
   check(untouched.rbfb === other, 'An export keeps any other pose data.')
+  const fresh = {rbfb: words([7])}
+  const kept7 = fresh.rbfb
+  await guardExport(fresh, {rbfb: template}, null, posePin)
+  check(fresh.rbfb === kept7, 'Without kept layers the export is left alone.')
 }
 checkSolvers().catch((/** @type {unknown} */ error) => {
   globalThis.console.error(error)

@@ -49,7 +49,7 @@ export async function exportBodyDNA(b,m,{variant='combined',name,state,includeMe
   const table=await assembly()
   const layers={...table}
   if(native)for(const key of ['rbfb','rbfe','jbmd','twsw','mlbh'])layers[key]=native[key]
-  await guardExport(layers,table)
+  await guardExport(layers,table,native)
   layers.defn=native?.defn??writeDefinition(b,snapshot,table[variant+'Def'])
   layers.geom=native?.geom??writeGeometry(b,snapshot,table,variant)
   layers.bhvr=native?.bhvr??writeBehavior(table.bhvr,snapshot.globals,snapshot.balancedShoulders?b:null)
