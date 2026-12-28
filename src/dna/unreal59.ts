@@ -141,4 +141,4 @@ const notePose = async (
   }
 }
 
-export {guardExport, isBodySolvers, notePose, solverPrint, useTemplatePose}
+export {bytesOf, guardExport, isBodySolvers, notePose, solverPrint, span, useTemplatePose}

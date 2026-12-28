@@ -1,7 +1,15 @@
 // Synthetic bytes only. No Epic file or value is used here.
 import {fingerprint} from '../../src/state/source.js'
 import {directory} from '../../src/dna/format.js'
-import {isBodyLayout, layerOf, poseNote} from '../../src/dna/unreal59-layout.ts'
+import {
+  heightAbove,
+  isFace,
+  isFaceLayout,
+  lower,
+  surfaceLayout,
+  verifyBehaviour
+} from '../../src/dna/unreal59-face.ts'
+import {isBodyLayout, layerOf, loadedFace, poseNote} from '../../src/dna/unreal59-layout.ts'
 import {guardExport, isBodySolvers, notePose, solverPrint, useTemplatePose} from '../../src/dna/unreal59.ts'
 
 /** @type {(ok: boolean, message: string) => void} */
@@ -158,7 +166,82 @@ const checkSolvers = async () => {
   await guardExport(fresh, {rbfb: template}, null, posePin)
   check(fresh.rbfb === kept7, 'Without kept layers the export is left alone.')
 }
-checkSolvers().catch((/** @type {unknown} */ error) => {
-  globalThis.console.error(error)
-  globalThis.process.exitCode = 1
-})
+// Two layout entries, one triangle, then per-vertex weights and an empty tail.
+/** @type {(weights: readonly (readonly number[])[]) => Uint8Array} */
+const topology = weights => {
+  const tables = [2, 0, 1, 2, 0, 1, 2, 0, 1, 1, 3, 0, 1, 0]
+  const skin = weights.map(list => [
+    ...words([list.length, ...list]),
+    ...words([list.length]),
+    ...new Uint8Array(list.length * 2)
+  ])
+  return Uint8Array.from([...words(tables), 0, 8, ...words([weights.length]), ...skin.flat(), ...words([0])])
+}
+
+/** @type {(change: object) => Map<string, unknown>} */
+const head = change => {
+  const parts = ['desc', 'defn', 'bhvr', 'geom', 'mlbh', 'rbfb', 'rbfe', 'jbmd', 'twsw']
+  /** @type {[string, object][]} */
+  const layers = parts.map((key, at) => {
+    const payload = key === 'bhvr' ? new Uint8Array(4_080_568) : words([at])
+    return [key, {revision: at < 4 ? 0x1_00_01 : 0x1_00_00, payload}]
+  })
+  return new Map([...layers, ...Object.entries(change)])
+}
+
+const checkShapes = () => {
+  const one = topology([[1], [2]])
+  const layout = String(surfaceLayout(one))
+  check(layout === String(surfaceLayout(topology([[1, 2, 3], [4]]))), 'Weights must not change a layout.')
+  const moved = one.slice()
+  moved[moved.indexOf(3)] = 4
+  check(layout !== String(surfaceLayout(moved)), 'A changed face must change the layout.')
+  // A head is lowered by its mean height over the template.
+  const raised = Float32Array.of(0, 22, 0, 1, 34, 1)
+  const height = heightAbove(raised, Float32Array.of(0, 10, 0, 1, 20, 1))
+  lower(raised, height)
+  check(height === 13 && String(raised) === '0,9,0,1,21,1', 'A head must come down to the template.')
+  check(loadedFace({}, {info: {}, name: 'A'}) === null, 'A 2.5 face keeps the usual message.')
+  check(loadedFace({}, {info: {unreal59: true}, name: 'A'}) !== null, 'A 5.9 face says whose rig it uses.')
+  check(isFaceLayout(head({})), 'The checked head layout is recognised.')
+  for (const change of [
+    {extra: {revision: 0x1_00_00, payload: words([0])}},
+    {twsw: {revision: 0x1_00_01, payload: words([8])}},
+    {bhvr: {revision: 0x1_00_01, payload: words([2])}}
+  ]) {
+    check(!isFaceLayout(head(change)), 'Another head layout is refused.')
+  }
+}
+
+const checkHead = async () => {
+  checkShapes()
+  // All 870 joint rotations, as floats after two other vectors.
+  const definition = new Uint8Array(3 * (4 + 870 * 4))
+  const turned = head({defn: {revision: 0x1_00_01, payload: definition}})
+  const rotationPin = await fingerprint(new Uint8Array(definition.length / 2))
+  check(await isFace(turned, rotationPin), 'The rotation pin is recognised.')
+  definition[0] = 66
+  check(!(await isFace(turned, rotationPin)), 'Other rotations are not.')
+  const spans = await Promise.all(
+    ['mlbh', 'rbfb', 'rbfe', 'jbmd', 'twsw'].map(async key => {
+      const bytes = layerOf(head({}), key)?.payload ?? words([])
+      const print = await fingerprint(bytes)
+      return [bytes.length, print]
+    })
+  )
+  const solverPin = await fingerprint(new globalThis.TextEncoder().encode(JSON.stringify(spans)))
+  await verifyBehaviour(head({}), solverPin)
+  try {
+    await verifyBehaviour(head({rbfe: {revision: 0x1_00_00, payload: words([1])}}), solverPin)
+  } catch {
+    return
+  }
+  check(false, 'A changed face solver is refused.')
+}
+
+checkSolvers()
+  .then(checkHead)
+  .catch((/** @type {unknown} */ error) => {
+    globalThis.console.error(error)
+    globalThis.process.exitCode = 1
+  })
