@@ -60,7 +60,7 @@ Original converter split packets from different sources or masks are also refuse
 ## Known gaps
 
 - A box cut can zigzag, because it takes whole triangles by their centres. Look at the edge before you rebuild.
-- Flat-shaded meshes repeat every vertex, so a mesh of up to 1,000 islands still lists them per face ([#351](https://github.com/aravind598/humanoit/issues/351)). Use a mask.
+- Flat-shaded meshes repeat every vertex, so a mesh of up to 1,000 islands lists them per face unless you add `--join-edges` to the list command ([#351](https://github.com/aravind598/humanoit/issues/351)). Touching parts then merge, and a mask separates them.
 - A joined curved surface can show a shading line along the cut ([#315](https://github.com/aravind598/humanoit/issues/315)).
 
 ## What stays uninspected
