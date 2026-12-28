@@ -4,16 +4,13 @@ import {Box3, Mesh, Vector2, Vector3} from 'three/webgpu'
 // Globe width in mm, as in src/portrait/iris.js.
 const diameter = 26.18
 const perMetre = 1000
-// Columns across the opening at which the lid margins are kept.
 const columns = 33
-// Column spacing in mm while looking for the corners, and how far out to look.
+// Lid margins kept; search step and reach, narrowest opening, heights searched; skin that hides. All mm.
 const step = 0.4
 const reach = 16
-// Narrowest gap in mm that counts as open, and the heights searched.
 const narrowest = 0.3
 const lowest = -12
 const highest = 10
-// Skin this far in mm from the eye's axis, or behind the globe's front, hides nothing.
 const window = 20
 const nearest = 2
 const behind = 0.3

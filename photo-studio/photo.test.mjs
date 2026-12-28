@@ -869,6 +869,7 @@ await test('only eyeballs with lids around them change material, and get the ori
   const freed = t.mock.method(MeshBasicNodeMaterial.prototype, 'dispose')
   const restore = dressEyes(scene)
   assert.ok(eye.material !== original && lids[0]?.material === skin)
+  assert.ok(Object.hasOwn(Reflect.getPrototypeOf(eye.material) ?? {}, 'setupAmbientOcclusion'))
   const middle = lidMargins(lids, eyeFrame(eye))?.margins[16]
   assert.ok(middle && Math.abs(middle.x - 4) < 0.01 && Math.abs(middle.y + 4) < 0.01)
   restore()

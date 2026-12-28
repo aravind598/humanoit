@@ -48,7 +48,6 @@ const skinName = 'Character surface'
 const irisRadius = 6.04
 const irisInset = 0.37
 const irisDrop = 1.18
-// Depth of the chamber under the cornea.
 const chamber = 2.75
 const bend = 1 / 1.336
 
@@ -56,8 +55,7 @@ type Scalar = Node<'float'>
 type Flat = Node<'vec2'>
 type Solid = Node<'vec3'>
 
-// One studio lamp: linear radiance, and the two points that give its direction. They are the live
-// vectors of the scene's lamp, so the reflection moves with it.
+// A studio lamp: linear radiance, and its live position and target, which the reflection follows.
 interface Lamp {
   readonly radiance: Readonly<Vector3>
   readonly position: Readonly<Vector3>
@@ -67,11 +65,9 @@ interface Lamp {
 interface Look {
   readonly frame: Frame
   readonly lids: Lids
-  // 1 for the character's left eye, -1 for the right.
   readonly side: number
   readonly lamps: readonly Lamp[]
   readonly ambient: {readonly sky: Readonly<Vector3>; readonly ground: Readonly<Vector3>}
-  // The exported material's colour, and its iris map.
   readonly tint: Readonly<Vector3>
   readonly map: unknown
 }
@@ -80,24 +76,20 @@ function towards({position, target}: Lamp): Solid {
   return normalize(vec3(uniform(position)).sub(vec3(uniform(target))))
 }
 
-// The shader of one eye, one method per layer.
 class EyeShader {
   readonly #look: Look
-  // Towards the camera, and the eye's own axes.
   readonly #view: Solid
   readonly #x: Solid
   readonly #y: Solid
   readonly #z: Solid
-  // From the iris centre in mm, how much of it lies under the cornea, and the cornea's normal.
   readonly #flat: Flat
   readonly #corneal: Scalar
   readonly #dome: Solid
-  // Distance in mm under the upper lid and over the lower one.
   readonly #above: Scalar
   readonly #below: Scalar
-  // 0 at the corners of the opening, 1 between them.
   readonly #between: Scalar
   readonly #wet: Solid
+  readonly #clear: Scalar
   readonly #mirror: Solid
 
   public constructor(look: Look) {
@@ -111,7 +103,8 @@ class EyeShader {
       .sub(0.5)
       .mul(diameter)
       .sub(vec2(-irisInset * side, -irisDrop))
-    this.#corneal = smoothstep(0.78, 1.12, length(this.#flat).div(irisRadius)).oneMinus()
+    const out = length(this.#flat).div(irisRadius)
+    this.#corneal = smoothstep(0.78, 1.12, out).oneMinus()
     const cap = this.#flat.div(irisRadius * 1.39)
     const rise = sqrt(max(0.01, float(1).sub(dot(cap, cap))))
     this.#dome = normalize(this.#x.mul(cap.x).add(this.#y.mul(cap.y)).add(this.#z.mul(rise)))
@@ -139,7 +132,9 @@ class EyeShader {
     this.#above = margin.x.sub(height)
     this.#below = height.sub(margin.y)
     this.#between = smoothstep(0.02, 0.31, across).mul(smoothstep(0.76, 1, across).oneMinus())
-    this.#wet = normalize(mix(normalize(normalWorld), this.#dome, this.#corneal))
+    // Lamps show only where the cornea is a clean dome: its blend into the globe smears them into shards.
+    this.#clear = smoothstep(0.92, 0.99, out).oneMinus()
+    this.#wet = normalize(mix(normalize(normalWorld), this.#dome, smoothstep(1, 1.12, out).oneMinus()))
     this.#mirror = reflect(this.#view.negate(), this.#wet)
   }
 
@@ -221,6 +216,7 @@ class EyeShader {
       .mul(this.#corneal.mul(0.69).add(0.31))
     const shown = smoothstep(-0.27, 0.66, this.#above).mul(smoothstep(-0.19, 0.67, this.#below))
     return this.#catchlights()
+      .mul(this.#clear)
       .add(sky)
       .mul(min(0.22, fresnel))
       .mul(shown)
@@ -234,6 +230,13 @@ function named(node: unknown, name: string): node is Mesh {
 
 function linear(colour: Readonly<{r: number; g: number; b: number}>, power = 1): Vector3 {
   return new Vector3(colour.r, colour.g, colour.b).multiplyScalar(power)
+}
+
+// The lid shade already darkens the eye, so the screen-space occlusion must not darken it again.
+class EyeMaterial extends MeshBasicNodeMaterial {
+  public override setupAmbientOcclusion(): Scalar {
+    return float(1)
+  }
 }
 
 // Puts the eye material on one eyeball with lids around it. Returns what puts the original back.
@@ -254,7 +257,7 @@ function dressEye(
   }
   const side = Math.sign(frame.centre.clone().sub(middle).dot(frame.x)) || 1
   const {color, map, name} = original
-  const material = new MeshBasicNodeMaterial()
+  const material = new EyeMaterial()
   material.name = name
   material.colorNode = new EyeShader({...shared, frame, lids, side, tint: linear(color), map}).colour()
   node.material = material
@@ -264,8 +267,7 @@ function dressEye(
   }
 }
 
-// Puts the eye material on every eyeball that has lids around it, lit by the lamps now in the scene,
-// and leaves all else alone. Returns what puts the originals back.
+// Dresses every eyeball with lids around it, lit by the scene's lamps. Returns what undoes it.
 function dressEyes(scene: Readonly<Pick<Scene, 'traverse' | 'updateMatrixWorld'>>): () => void {
   const skin: Mesh[] = []
   const eyes: unknown[] = []
