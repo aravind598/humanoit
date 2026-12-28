@@ -26,6 +26,7 @@ import {
   vogelDiskSample
 } from 'three/tsl'
 import {ao} from 'three/addons/tsl/display/GTAONode.js'
+import {shortCards} from './hair.ts'
 import {isScene} from './lighting.ts'
 
 // Shadow map side in texels.
@@ -83,7 +84,8 @@ function softFilter(spread: unknown): unknown {
   })
 }
 
-// Every opaque mesh casts and receives. Blended cards only receive: their shadow would be a solid slab.
+// Every opaque mesh casts and receives, as do a short cut's hair cards. Other blended cards only receive:
+// their shadow would be a solid slab.
 function castShadows(scene: unknown): () => void {
   const undo: (() => void)[] = []
   if (isScene(scene)) {
@@ -92,9 +94,9 @@ function castShadows(scene: unknown): () => void {
         return
       }
       const {castShadow, receiveShadow} = node
-      node.castShadow = ![node.material]
-        .flat()
-        .some((material: Readonly<{transparent: boolean}>) => material.transparent)
+      node.castShadow =
+        shortCards(node) !== undefined ||
+        ![node.material].flat().some((material: Readonly<{transparent: boolean}>) => material.transparent)
       node.receiveShadow = true
       undo.push(() => {
         Object.assign(node, {castShadow, receiveShadow})

@@ -48,10 +48,10 @@ import {isMesh} from './eye-lids.ts'
 import {eyeName, named, skinName} from './eye.ts'
 import {type Areas, skinAreas} from './skin-areas.ts'
 
-// Lips are glossier. Their slit faces the lamps unshadowed and would sparkle.
+// Lips are glossier. The slit between them is matted so that it does not sparkle.
 const lipRoughness = 0.46
-// How far up a surface must face to lose its highlight. The lamps behind cast no shadow, so they light
-// these edges through the head: the slit between the lips, and the lower lid's margin as a pale line.
+// How far up a surface must face to lose its highlight: the slit between the lips, and the lower lid's
+// margin. Set while the lamps behind cast no shadow, and not rechecked since they do.
 const slitFacing = {from: 0.55, to: 0.85}
 const marginFacing = {from: 0.2, to: 0.6}
 // How much of the skin's own colour the baked lid line is lifted to, per channel.
@@ -287,4 +287,4 @@ function dressSkin(scene: Readonly<Pick<Scene, 'traverse' | 'updateMatrixWorld'>
   }
 }
 
-export {dressSkin}
+export {dressSkin, type Light}

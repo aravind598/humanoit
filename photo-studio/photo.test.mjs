@@ -36,6 +36,7 @@ import {bindControls, bindLive} from './controls.ts'
 import {dressEyes} from './eye.ts'
 import {eyeFrame, lidMargins} from './eye-lids.ts'
 import {framing} from './framing.js'
+import {fittedHair} from './hair.ts'
 import {addClassicLamps} from './lighting.ts'
 import {bindPortrait, PortraitLook} from './portrait.ts'
 import {skinAreas} from './skin-areas.ts'
@@ -1251,4 +1252,52 @@ await test('other materials and geometry that is not a paired ribbon are left al
     Array.from(meshes.keys()).some(at => meshes[at]?.geometry.hasAttribute('strandHalf') === true),
     false
   )
+})
+
+/** Hair cards as the editor exports them, `height` metres from top to bottom. */
+function hairCards(/** @type {number} */ height) {
+  const geometry = new BoxGeometry(0.2, height, 0.2)
+  const count = geometry.getAttribute('position').count
+  geometry.setAttribute('color', new BufferAttribute(new Float32Array(4 * count), 4))
+  const material = new MeshPhysicalMaterial({
+    name: 'Fitted cards',
+    map: new Texture(),
+    anisotropy: 1,
+    transparent: true,
+    vertexColors: true
+  })
+  return {mesh: new Mesh(geometry, material), material}
+}
+
+await test('only short hair cards get the hair material and cast, and all of it comes off again', t => {
+  const short = hairCards(0.2),
+    long = hairCards(0.4)
+  const full = fittedHair(short.mesh)
+  assert.ok(full instanceof MeshPhysicalNodeMaterial && full.transparent && !full.vertexColors)
+  assert.equal(full.specularIntensity, 0)
+  full.dispose()
+  assert.equal(fittedHair(long.mesh), undefined)
+  assert.equal(fittedHair(new Mesh(short.mesh.geometry, new MeshPhysicalMaterial())), undefined)
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {createElementNS: () => ({style: {}})}
+  })
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'))
+  const scene = new Scene().add(short.mesh, long.mesh)
+  addClassicLamps(scene)
+  const record = recorder(/** @type {string[]} */ ([]))
+  const look = new PortraitLook(new WebGPURenderer(), scene, new PerspectiveCamera(31), {
+    present: record('present'),
+    renderSample: record('sample'),
+    resize: record('resize')
+  })
+  look.on()
+  const worn = short.mesh.material
+  assert.ok(worn !== short.material && long.mesh.material !== long.material)
+  assert.deepEqual([short.mesh.castShadow, long.mesh.castShadow], [true, false])
+  assert.ok(!Array.isArray(worn))
+  const freed = t.mock.method(worn, 'dispose')
+  look.off()
+  assert.ok(short.mesh.material === short.material && long.mesh.material === long.material)
+  assert.deepEqual([short.mesh.castShadow, short.material.anisotropy, freed.mock.callCount()], [false, 1, 1])
 })
