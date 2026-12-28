@@ -31,12 +31,18 @@ node scripts/fit/rigid-parts.mts "$work/model.glb" node:0/primitive:0 PART_ID he
 node scripts/fit/rigid-parts.mts "$work/model.glb" node:0/primitive:0 PART_ID head "Rest" "$work/rest.garment.json" "$work/top.mask.json" rest
 ```
 
+Steps 1 to 5 use a paired editor. `npm run dev` runs the web editor, which needs [Companion and a pairing](browser-and-mcp.md#try-it-locally). Check **Allow editor control**, and **Allow project files** to save. Choose a Projects folder in **Open** or **Save As**, or [serve one from Companion](companion.md#serve-a-projects-folder). Check **Allow project files** again if the folder changes or a reload cleared it.
+
+For test runs, set `HUMANOIT_HOME` to a temporary folder holding a copy of the preview files. `npm run dev` stages its Companion build in that folder’s `Companion/.local`, by default under `~/Humanoit`. Projects and provider keys [stay outside it](companion.md#where-companion-keeps-files).
+
 1. Wear `whole.garment.json` first: `humanoit_list_outfit` for the `version`, then `humanoit_import_garment`. Note `added`.
 2. Rebuild one side (next section), then join it to the other.
 3. Replace the whole layer with `joined.garment.json`: `humanoit_import_garment` with `replace` set to that layer ID. The layer keeps its ID, order and fit, so you can compare and undo one change.
    Clothing and the import command check that the declared image type matches the bytes and the browser can decode the active maps. If a texture fails, re-export that image in the declared format and retry. The previous layer stays selected unless you switched layers while the image was loading.
 4. Read `humanoit_digest_outfit` before and after: only the replaced layer’s digest should differ. Check `fitStatus` in `humanoit_list_outfit`, then look at the seam from several angles and in motion.
 5. `humanoit_save_project` with a new name, then `humanoit_open_project` on that file to confirm it reopens.
+
+`humanoit_import_garment` takes the file as base64 `chunk` objects (`offset`, `data`, `final`), not a path. Send them in order from offset 0, each `data` up to 49,152 characters, the next at the returned `nextOffset`, with `final: true` only on the last. Repeat `version`, `format` and `replace` on every call. The file may be up to 32 MB. A large packet takes many calls, so send it from a script that is an MCP client.
 
 ## Keep a finish when renaming a region
 
@@ -49,9 +55,12 @@ Joining or replacing a mesh stops if a part lacks a finish and an unused region 
 Build the mesh from the packet's `items[0].geometry.parts[0]`, so the rim is the one the join expects.
 
 - Divide `positions` by 1000 and map `(x, y, z)` to `(x, -z, y)`, because Blender is Z up. The glTF exporter maps it back.
+- Divide `uv` by 1000 too. With a texture, V already starts at the bottom as in Blender, so do not flip it. Without one, the packet keeps glTF’s top-down V, so use `1 - v`.
 - Weld equal points (`bmesh.ops.remove_doubles`, distance 1e-6).
 - Keep the rim still. Rim vertices are those of edges with one face. Move, add and delete only inside it, keep the winding, and triangulate.
+- Shade it smooth before export. A flat-shaded export repeats vertices for every face and can have several times as many.
 - Give it a material, export a GLB, and convert it with `rigid-parts.mts` using the same joint or `garment` and a new label.
+- For one smoothed part (`--smooth-seam`), the two finishes must be equal. Copy the source packet’s `regions.<region>.material` colour, `metalness`, `roughness` and texture into that material, or the join keeps two parts.
 - Then join the converted side, here `rebuilt.garment.json`, to the other one: `node scripts/fit/rigid-parts.mts "$work/rest.garment.json" join "$work/rebuilt.garment.json" head "Joined" "$work/joined.garment.json"`
 
 A rebuilt triangle that occupies the same three geometric positions as a remainder triangle after seam snapping is refused, even if its winding or UVs differ. Rebuild the missing side, rather than laying another face on the remainder; the refused join writes no packet.

@@ -229,6 +229,65 @@ for (const {name, crease, test, shared} of cases) {
   same([bare.note.includes('add the whole surface'), silent.note], [true, ''], 'no whole: hint')
 }
 
+// A glTF round trip keeps float32 factors. They are the same finish, and the whole's numbers stay.
+{
+  const faces = dome(-1),
+    sides = cut(faces, ([, y = 0]) => y > 60),
+    /** @type {(item: Item) => Readonly<Record<string, {material: {metalness: number, roughness: number}}>>} */
+    regionsOf = item =>
+      /** @type {Readonly<{regions: Record<string, {material: {metalness: number, roughness: number}}>}>} */ (
+        /** @type {unknown} */ (item)
+      ).regions,
+    /** @type {(found: Faces, region: string, metalness: number, roughness: number) => Item} */
+    finished = (found, region, metalness, roughness) => {
+      const item = packet(found, region)
+      for (const {material} of Object.values(regionsOf(item))) {
+        Object.assign(material, {metalness, roughness})
+      }
+      return item
+    },
+    whole = finished(faces, 'surface', 0.3, 0.7),
+    rounded = [Math.fround(0.3), Math.fround(0.7)],
+    /** @type {(item: Item) => readonly unknown[]} */
+    factors = item =>
+      item.geometry.parts.flatMap(({region}) => {
+        const {material} = regionsOf(item)[region] ?? {}
+        return [material?.metalness, material?.roughness]
+      })
+  for (const [part, rest] of [
+    [rounded, [0.3, 0.7]],
+    [[0.3, 0.7], rounded]
+  ]) {
+    const given = {
+        joint: 'garment',
+        part: finished(sides[0], 'selected', Number(part?.[0]), Number(part?.[1])),
+        rest: finished(sides[1], 'rest', Number(rest?.[0]), Number(rest?.[1])),
+        whole
+      },
+      plain = join(given),
+      smooth = join(given, true)
+    same(plain.note, visibleHint, 'float32 finish: hint')
+    same(
+      [factors(smooth.item), sharedIn(smooth.report)],
+      [[0.3, 0.7], columns + 1],
+      'float32 finish: one part'
+    )
+  }
+  const given = {
+      joint: 'garment',
+      part: finished(sides[0], 'selected', 0.3, 0.71),
+      rest: finished(sides[1], 'rest', 0.3, 0.7),
+      whole
+    },
+    smooth = join(given, true)
+  same(
+    [factors(smooth.item), sharedIn(smooth.report)],
+    [[0.3, 0.7, 0.3, 0.71], 0],
+    'other roughness: two parts'
+  )
+  same(join(given).note, '', 'other roughness: no hint')
+}
+
 // A textured join packs its images in one table, which the smoothed layer must still resolve.
 {
   const faces = dome(-1),
