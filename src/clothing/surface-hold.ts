@@ -1,8 +1,11 @@
 import {Group} from 'three'
+import {surfaceSolve} from './surface-solve.ts'
 import {isFields} from './rigid-seat.ts'
 
 type Records = Readonly<{get: (id: string) => unknown; values: () => Iterable<unknown>}>
 interface Hold {
+  readonly connect: (refresh: () => void) => void
+  readonly finish: (records: Records, frame: unknown) => void
   readonly begin: (items: unknown, records: Records) => void
   readonly withhold: (item: unknown, instance: unknown) => boolean
   readonly restored: (item: unknown, instance: unknown) => boolean
@@ -106,7 +109,12 @@ function track(): Tracked {
 function surfaceHold(editor: unknown): Hold {
   let temporary = false,
     cached = false
-  const {begin, mark, withhold, restored, ids} = track(),
+  const {begin: hold, mark, withhold, restored, ids} = track(),
+    poses = surfaceSolve(editor),
+    begin: Hold['begin'] = (items, records) => {
+      hold(items, records)
+      poses.begin(items)
+    },
     preview: Hold['preview'] = records => {
       temporary = true
       begin(currentItems(editor), records)
@@ -117,6 +125,12 @@ function surfaceHold(editor: unknown): Hold {
       }
     }
   return {
+    connect: poses.connect,
+    finish: (records, frame): void => {
+      if (!temporary && !cached) {
+        poses.finish(records, frame)
+      }
+    },
     begin,
     withhold,
     restored,
@@ -130,11 +144,12 @@ function surfaceHold(editor: unknown): Hold {
       }
     },
     previewing: (): boolean => temporary && ids.size > 0,
-    unavailable: (id): boolean => !cached && typeof id === 'string' && ids.has(id),
+    unavailable: (id): boolean => !cached && typeof id === 'string' && ids.has(id) && !poses.applied(id),
     clear: (): void => {
       temporary = false
       cached = false
       ids.clear()
+      poses.clear()
     }
   }
 }
