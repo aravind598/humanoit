@@ -18,6 +18,7 @@ import {BoxGeometry, BufferGeometry, Group, Mesh, MeshBasicMaterial, Orthographi
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 import assert from 'node:assert/strict'
+import {bindMessage} from './audit-mcp-address.mts'
 import {chooseBridgePort} from '../../companion/main.mjs'
 import {editorSession} from '../../src/automation/session.js'
 import {fiberState, lightFibers} from '../../src/portrait/fiber-light.js'
@@ -237,18 +238,10 @@ const anEntry = z.looseObject({layout: z.string().optional()}),
   },
   /** @type {() => StdioClientTransport} */
   stdio = () => {
-    // Node 24 reports asyncEnd only after a successful listen. Keep stdout exclusively for MCP.
-    const announce = `import {subscribe} from 'node:diagnostics_channel'
-subscribe('tracing:net.server.listen:asyncEnd', ({server}) => {
-  const bound = server.address()
-  if (bound?.address === '127.0.0.1') {
-    process.stderr.write('\\naudit-bound ws://127.0.0.1:' + bound.port + '\\n')
-  }
-})`,
-      // A file where the server's data folder would go, so no pairing record can be written.
-      nowhere = 'package.json'
+    // A file where the server's data folder would go, so no pairing record can be written.
+    const nowhere = 'package.json'
     return new StdioClientTransport({
-      args: ['--import', `data:text/javascript,${encodeURIComponent(announce)}`, 'mcp/server.mjs', host],
+      args: ['--import', './tests/platform/audit-mcp-ready.mjs', 'mcp/server.mjs', host],
       command: globalThis.process.execPath,
       env: {HOME: nowhere, LOCALAPPDATA: nowhere, USERPROFILE: nowhere, XDG_CONFIG_HOME: nowhere},
       stderr: 'pipe'
@@ -614,6 +607,37 @@ await test(
     await assert.rejects(highlight(ctx, query), /clip is playing/u)
   }
 )
+
+await test('only a bound loopback address can confirm readiness', () => {
+  const address = '127.0.0.1',
+    port = Math.max(...mcpPorts),
+    server = {
+      address() {
+        return this.bound
+      },
+      bound: {address, port}
+    }
+  assert.equal(bindMessage({server}), `\naudit-bound ws://127.0.0.1:${String(port)}\n`)
+  for (const message of [undefined, null, {}, {server: null}, {server: {address: port}}]) {
+    assert.equal(bindMessage(message), undefined)
+  }
+  for (const bound of [
+    null,
+    'pipe',
+    {address: '::1', port},
+    {address: '0.0.0.0', port},
+    {address, port: 0},
+    {address, port: 0.5},
+    {address, port: 65_536},
+    {address, port: String(port)}
+  ]) {
+    assert.equal(bindMessage({server: {address: () => bound}}), undefined)
+  }
+  const unreadable = () => {
+    throw new Error('Closed listener')
+  }
+  assert.equal(bindMessage({server: {address: unreadable}}), undefined)
+})
 
 await test(
   'the tab waits for its own bridge to bind and consumes the confirmation once',

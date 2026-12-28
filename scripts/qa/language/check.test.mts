@@ -475,13 +475,22 @@ await test('the Photo Studio callback bridge policy stops at the browser host', 
 })
 
 await test('Node imports, host syntax and types are limited to exact paths', context => {
-  for (const fixture of [nodeFixture, modules.previewHost, modules.mapBaker]) {
+  for (const fixture of [nodeFixture, modules.previewHost, modules.mapBaker, modules.mcpPreloads]) {
     const expected = new Map(Object.entries(fixture.expected))
     const files = [...expected.keys()].flatMap(file => [file, `nested/${file}`])
     const [root, findings] = lintSample(context, files, fixture.source)
     for (const file of files) {
       const actual = new Set<number>()
-      for (const issue of findings.get(path.join(root, file)) ?? []) {
+      const issues = findings.get(path.join(root, file)) ?? []
+      if (fixture === modules.mcpPreloads) {
+        // A sibling outside the type project can also flag the same line as an unsafe call.
+        assert.equal(
+          issues.some(({code}: {readonly code: string}) => code === 'node(no-sync)'),
+          file !== 'tests/platform/mcp-lifecycle-hook.mjs',
+          file
+        )
+      }
+      for (const issue of issues) {
         if (fixture.rules.includes(issue.code) && issue.labels[0]) {
           actual.add(issue.labels[0].span.line)
         }

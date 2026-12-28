@@ -57,6 +57,17 @@
     },
     "nested": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16]
   },
+  "mcpPreloads": {
+    "source": "import 'node:diagnostics_channel'\nimport 'node:module'\nimport {writeSync} from 'node:fs'\nimport 'node:fs/promises'\nimport 'node:assert/strict'\nimport 'node:test'\nimport 'node:path'\nwriteSync(2, 'report')\nJSON.parse('{}').unsafe()\nPromise.resolve()\nawait Promise.resolve()",
+    "rules": ["import(no-nodejs-modules)", "node(no-sync)", "typescript(no-unsafe-call)", "typescript(no-floating-promises)", "node(no-top-level-await)"],
+    "expected": {
+      "tests/platform/audit-mcp-ready.mjs": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+      "tests/platform/audit-mcp-ready-copy.mjs": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+      "tests/platform/mcp-lifecycle-hook.mjs": [1, 4, 5, 6, 7, 9, 10, 11],
+      "tests/platform/mcp-lifecycle-hook-copy.mjs": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    },
+    "nested": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  },
   "mapBaker": {
     "source": "const first = true\nconst second = false\nfunction grouped() { const left = true, right = false }\nasync function load() { await Promise.resolve() }\nawait Promise.resolve()\nJSON.parse('{}').unsafe()\nPromise.resolve()\nfunction early(flag) { const value = flag; if (flag) { return }; const other = flag }",
     "rules": ["node(no-top-level-await)", "typescript(no-unsafe-call)", "typescript(no-floating-promises)"],
@@ -75,7 +86,7 @@
       "mcp/server.mjs": "",
       "photo-studio/photo.test.mjs": "import {test} from 'node:test'\nimport assert from 'node:assert/strict'\nawait test('mock', async () => { assert.ok(await Promise.resolve(true)) })\nnew AbortController()\ndocument.createElement(\"div\")\nJSON.parse(\"{}\").unsafe()",
       "scripts/package-audit.mjs": "",
-      "scripts/qa/language/node_modules/@types/node/index.d.ts": "declare module 'node:test' { export function test(name:string, run:()=>Promise<void>):void }\ndeclare module 'node:assert/strict' { const assert:{ok(value:unknown):void}; export default assert }",
+      "scripts/qa/language/node_modules/@types/node/index.d.ts": "declare module 'node:test' { export function test(name:string, run:()=>Promise<void>):void }\ndeclare module 'node:fs' { export function writeSync(fd:number, text:string):number }\ndeclare module 'node:assert/strict' { const assert:{ok(value:unknown):void}; export default assert }",
       "src/app/photo-studio.js": "document.createElement(\"div\")\nunknownName()\nPromise.resolve()"
     },
     "source": "import assert from 'node:assert/strict'\nimport 'node:test'\nimport 'node:child_process'\nimport 'node:fs'\nimport 'node:http'\nimport '../shared.js'\nassert.ok(true)\nJSON.parse('{}').unsafe()\nPromise.resolve()",
