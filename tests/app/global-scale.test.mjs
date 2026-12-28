@@ -6,6 +6,8 @@ import {zipSync} from 'fflate'
 import * as T from 'three'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
 import {measurementRows} from '../../src/app/measurement-report.js'
+import {assistantRecovery} from '../../src/app/assistant-recovery.js'
+import {createGarment} from '../../src/clothing/wardrobe.js'
 
 // A single triangle, joint and accessory. No character package or texture bake.
 const tables={'posing/solver-data.js':{drivers:[],twists:[],count:0,packed:gzipSync(Buffer.alloc(0)).toString('base64')}}
@@ -478,3 +480,67 @@ test('the fitted height and its target stay independent of global size',()=>{
   assert.equal(scaled.unit,'cm')
   assert.equal(scaled.readOnly,true)
 })
+
+// Recovery stores raw editor snapshots. The project reader must accept what it wrote.
+test('an attached decoration survives a reload through browser recovery', async () => {
+  /** @type {unknown[]} */
+  const rows = [],
+    /** @type {{oncomplete: null | (() => void), objectStore: () => object}} */
+    transaction = {
+      oncomplete: null,
+      objectStore: () => ({
+        index: () => ({openKeyCursor: () => ({})}),
+        put: (/** @type {unknown} */ row) => {
+          rows.push(globalThis.structuredClone(row))
+          return {}
+        }
+      })
+    },
+    /** @type {{onsuccess: null | (() => void), result: object}} */
+    request = {
+      onsuccess: null,
+      result: {
+        transaction: () => {
+          globalThis.queueMicrotask(() => transaction.oncomplete?.())
+          return transaction
+        }
+      }
+    },
+    history = {state: {}, replaceState: () => true},
+    indexedDB = {
+      open: () => {
+        globalThis.queueMicrotask(() => request.onsuccess?.())
+        return request
+      }
+    }
+  Object.assign(globalThis, {history, indexedDB, location: {pathname: '/'}, IDBKeyRange: {upperBound: () => 0}})
+  const panel = {region: 'panel', positions: [0, 0, 0, 30, 0, 0, 0, 30, 0], indices: [0, 1, 2]},
+    surfaceAttachment = {
+      version: 1,
+      owner: 'parent',
+      source: {parent: '0'.repeat(64), child: '0'.repeat(64)},
+      region: 'panel',
+      part: 0,
+      triangle: 0,
+      sites: [0, 1, 2],
+      restOffset: {translation: [0, 0, 0], rotation: [0, 0, 0, 1]}
+    },
+    parent = createGarment('projectGarment', {id: 'parent', geometry: {version: 1, parts: [panel]}}),
+    child = createGarment('projectProp', {id: 'child', geometry: {version: 1, anchor: 'head', parts: [panel]}}),
+    wardrobe = {version: 1, selected: 'child', items: [parent, {...child, surfaceAttachment}]},
+    state = {...normalizeProject({engine: 'epic', preset: 'neutral'}), wardrobe},
+    editor = {origin: {state}, s: state, assistant: {linked: true, control: true}, snapshot: () => state},
+    recovery = assistantRecovery(
+      editor,
+      () => ({}),
+      () => true
+    )
+  recovery.changed()
+  assert.equal(await recovery.flush(), true)
+  const [row] = rows
+  assert.ok(typeof row === 'object' && row !== null && 'state' in row && 'base' in row)
+  for (const saved of [row.state, row.base]) {
+    assert.match(JSON.stringify(normalizeProject(saved)), /"surfaceAttachment":\{"version":1,"owner":"parent"/u)
+  }
+  assert.equal(state.wardrobe, wardrobe)
+}).catch(assert.ifError)

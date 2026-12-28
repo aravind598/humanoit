@@ -70,8 +70,6 @@ const effectiveField = (item: unknown, key: string): unknown => {
     const items = effectiveField(wardrobe, 'items')
     return Array.isArray(items) ? items : []
   },
-  wardrobeHasSurfaceAttachment = (wardrobe: unknown): boolean =>
-    wardrobeItems(wardrobe).some(item => hasSurfaceAttachment(item)),
   requireUnlinked = (wardrobe: unknown, id: unknown): void => {
     if (typeof id === 'string' && isSurfaceAttachmentRelated(wardrobeItems(wardrobe), id)) {
       throw new Error('Unbind the surface attachment before editing this layer.')
@@ -161,6 +159,8 @@ const buffer = z.custom<readonly unknown[]>(value => Array.isArray(value) && !Ob
 
 type Placement = z.infer<typeof placement>
 
+type Pack = (wardrobe: {readonly items: readonly unknown[]}) => unknown
+
 // Canonicalize object keys but never array order. Only normalized authored placement is fingerprinted.
 const byKey = (_key: string, value: unknown): unknown => {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -230,6 +230,100 @@ async function attachmentSource(item: unknown): Promise<string> {
   return fingerprint
 }
 
+const reviewedFace = (
+  part: Readonly<{region: string; indices: readonly unknown[]}> | undefined,
+  attachment: SurfaceAttachment
+): boolean =>
+  part !== undefined &&
+  part.region === attachment.region &&
+  attachment.sites.every((site, corner) => part.indices.at(3 * attachment.triangle + corner) === site)
+
+/**
+ * Synchronous save and reopen check: links, owners and reviewed corners only. Source hashes are not
+ * read here, so a changed source keeps its link for the live view to withhold.
+ * @param {unknown} layers - Every worn layer of one wardrobe.
+ * @returns {boolean} Whether any layer is attached.
+ */
+const checkSurfaceAttachments = (layers: unknown): boolean => {
+  const items = wardrobeItems({items: layers}),
+    children = items.filter(item => hasSurfaceAttachment(item))
+  for (const child of children) {
+    const attachment = readSurfaceAttachment(ownField(child, 'surfaceAttachment')),
+      owners = items.filter(item => nativeId(item) === attachment.owner),
+      parent = owners.at(0),
+      geometry = mesh.safeParse(ownField(parent, 'geometry'))
+    // Only a rigid object may link to a flexible garment, so self links and chains cannot pass.
+    if (
+      ownField(child, 'type') !== 'projectProp' ||
+      owners.length !== 1 ||
+      ownField(parent, 'type') !== 'projectGarment' ||
+      hasSurfaceAttachment(parent) ||
+      !geometry.success ||
+      !reviewedFace(geometry.data.parts.at(attachment.part), attachment)
+    ) {
+      throw new Error('A surface attachment does not match its garment face. Unbind it first.')
+    }
+  }
+  return children.length > 0
+}
+
+const unlinked = (item: unknown): unknown => {
+  if (typeof item !== 'object' || item === null || !hasSurfaceAttachment(item)) {
+    return item
+  }
+  return Object.fromEntries(
+    Object.entries(item).filter(([key]: readonly [string, unknown]) => key !== 'surfaceAttachment')
+  )
+}
+
+// Version 3 is a version 1 or 2 wardrobe that also holds a link.
+const isWardrobeEnvelope = (input: unknown, maxLayers: number): boolean => {
+  const version = effectiveField(input, 'version'),
+    items = effectiveField(input, 'items')
+  return (
+    !Array.isArray(input) &&
+    (version === 1 || version === 2 || version === 3) &&
+    Array.isArray(items) &&
+    items.length <= maxLayers
+  )
+}
+
+/**
+ * The native reader rebuilds layers in stored order without their links. Put them back and check them.
+ * @param {unknown} input - Stored wardrobe.
+ * @param {readonly object[]} layers - Its normalized layers, same length and order.
+ */
+const restoreSurfaceLinks = (input: unknown, layers: readonly Readonly<object>[]): void => {
+  for (const [at, stored] of wardrobeItems(input).entries()) {
+    const layer = layers.at(at)
+    if (layer !== undefined && hasSurfaceAttachment(stored)) {
+      const link = readSurfaceAttachment(ownField(stored, 'surfaceAttachment'))
+      Object.assign(layer, {surfaceAttachment: link})
+    }
+  }
+  if (checkSurfaceAttachments(layers) !== (effectiveField(input, 'version') === 3)) {
+    throw new Error('A surface attachment needs wardrobe version 3, and version 3 needs one.')
+  }
+}
+
+/**
+ * One layer cannot travel with its link. Keep the record beside the packed layer for fingerprints.
+ * @param {unknown} layer - Worn layer without its cosmetic name.
+ * @param {Pack} pack - Native packer.
+ * @returns {unknown} The packed layer, or the pair when it is linked.
+ */
+const packLinkedLayer = (layer: unknown, pack: Pack): unknown => {
+  const packed = pack({items: [unlinked(layer)]})
+  return hasSurfaceAttachment(layer) ? [packed, ownField(layer, 'surfaceAttachment')] : packed
+}
+
+// Scale and Turn are part of the linked source. Other fit settings never belong to a linked layer.
+const requireUnbound = (item: unknown, group: unknown = 'fit'): void => {
+  if (group === 'fit' && hasSurfaceAttachment(item)) {
+    throw new Error('Unbind the surface attachment before editing this layer.')
+  }
+}
+
 const resolveSurfaceAttachment = (
   child: unknown,
   items: readonly unknown[],
@@ -253,12 +347,7 @@ const resolveSurfaceAttachment = (
   if (owner.placement.type !== 'projectGarment') {
     throw new Error('Choose the current rigid object and one distinct project garment.')
   }
-  if (
-    !part ||
-    part.region !== attachment.region ||
-    !Object.hasOwn(owner.placement.regions, attachment.region) ||
-    !attachment.sites.every((site, corner) => part.indices.at(3 * attachment.triangle + corner) === site)
-  ) {
+  if (!reviewedFace(part, attachment) || !Object.hasOwn(owner.placement.regions, attachment.region)) {
     throw new Error('The reviewed garment face has changed.')
   }
   return {parent, parentText: owner.text, childText: source.text}
@@ -290,10 +379,14 @@ export {
   type SurfaceAttachment,
   attachmentPlacement,
   attachmentSource,
+  checkSurfaceAttachments,
   hasSurfaceAttachment,
   isSurfaceAttachmentRelated,
+  isWardrobeEnvelope,
+  packLinkedLayer,
   readSurfaceAttachment,
   verifySurfaceAttachment,
+  requireUnbound,
   requireUnlinked,
-  wardrobeHasSurfaceAttachment
+  restoreSurfaceLinks
 }

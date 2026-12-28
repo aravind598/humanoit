@@ -10,13 +10,18 @@ import {PartReplacementError, importAction, startReplacement} from '../../src/cl
 import {
   createGarment,
   duplicateGarment,
+  editRegion,
   normalizeWardrobe,
   packWardrobe,
   removeGarment,
-  resetGarment
+  resetGarment,
+  resetRegion
 } from '../../src/clothing/wardrobe.js'
+import {checkWardrobeSize} from '../../src/clothing/wardrobe-size.js'
 import OutfitMesh from '../../src/automation/outfit-mesh.ts'
 import assert from 'node:assert/strict'
+import {apparelBindings} from '../../src/wizard/apparel-binding.js'
+import {isKnownRefusal} from '../../src/automation/garment-refusal.ts'
 import {linearPng} from '../../src/platform/linear-png.js'
 import {commands} from '../../src/automation/outfit-protocol.js'
 import {permission} from '../../src/automation/protocol.js'
@@ -769,7 +774,7 @@ await test('normalized source verifier refuses malformed whole geometry, fit and
   ])
 })
 
-await test('unbound wardrobe v1/v2 packing and reopen remain byte-stable; bound v3 stays disabled', async () => {
+await test('unbound wardrobe v1/v2 packing and reopen remain byte-stable', async () => {
   const {fixture, record} = await attachmentRecordFor(),
     stockings = attachmentFixtureFrom({
       version: 2,
@@ -786,16 +791,6 @@ await test('unbound wardrobe v1/v2 packing and reopen remain byte-stable; bound 
       assert.deepEqual(await verifySurfaceAttachment(reopened.child, reopened.items, record), record)
       assert.equal(JSON.stringify(packWardrobe(reopened.wardrobe)), json)
     })
-  )
-  // This slice never enables the new envelope, which an older reader cannot safely interpret.
-  assert.throws(
-    () =>
-      normalizeWardrobe({
-        version: 3,
-        items: [attachmentParent, {...attachmentChild, surfaceAttachment: record}],
-        selected: attachmentChild.id
-      }),
-    /unsupported wardrobe version/iu
   )
 })
 
@@ -831,11 +826,11 @@ await test('legacy and standalone imports refuse any explicit attachment marker 
   }
 })
 
-await test('disabled attachment packing cannot silently produce a legacy or orphan archive', async () => {
+await test('packing a link writes version 3 and never an orphan archive', async () => {
   const {record} = await attachmentRecordFor(),
     {wardrobe, child} = stagedAttachment(record),
     prior = JSON.stringify(wardrobe)
-  assert.throws(() => packWardrobe(wardrobe), wardrobeRefusal)
+  assert.equal(packWardrobe(wardrobe)?.version, 3)
   assert.throws(() => packWardrobe({items: [child], selected: attachmentChild.id}), wardrobeRefusal)
   assert.equal(JSON.stringify(wardrobe), prior)
 })
@@ -916,7 +911,7 @@ await test('effective inherited collection and identity cannot bypass refusal of
     {wardrobe} = stagedAttachment(record),
     /** @type {unknown} */
     inherited = Object.create(wardrobe)
-  assert.throws(() => packWardrobe(inherited), wardrobeRefusal)
+  assert.equal(packWardrobe(inherited)?.version, 3)
   assert.throws(() => removeGarment(inherited, attachmentParent.id), wardrobeRefusal)
   const fresh = stagedAttachment(record),
     before = JSON.stringify(fresh.wardrobe)
@@ -960,4 +955,125 @@ await test('canonical codec refuses inherited required fields and guard refuses 
   assert.throws(() => readSurfaceAttachment(accessorOwner), /Invalid surface attachment/u)
   const {wardrobe} = stagedAttachment(inheritedOwner)
   assert.throws(() => removeGarment(wardrobe, attachmentParent.id), wardrobeRefusal)
+})
+
+// Ten unrelated layers around the linked pair, saved as the text a project or a draft stores.
+const others = Array.from({length: 10}, (_, at) => ({id: `other-${String(at)}`, type: 'shirt'})),
+  /** @type {(wardrobe: unknown) => string} */
+  saveText = wardrobe => JSON.stringify(packWardrobe(wardrobe)),
+  /** @type {(text: string) => ReturnType<typeof attachmentFixtureFrom>} */
+  reopen = text => {
+    /** @type {unknown} */
+    const parsed = JSON.parse(text)
+    return attachmentFixtureFrom(parsed)
+  },
+  linkedFixture = async () => {
+    const {record} = await attachmentRecordFor(),
+      fixture = attachmentFixtureFrom({
+        items: [attachmentParent, attachmentChild, ...others],
+        selected: attachmentChild.id,
+        version: 1
+      }),
+      unbound = JSON.stringify(fixture.items.slice(2))
+    Reflect.set(fixture.child, 'surfaceAttachment', record)
+    return {...fixture, record, unbound}
+  }
+
+await test('a linked decoration saves as version 3 and reopens byte for byte', async () => {
+  const {wardrobe, record, unbound} = await linkedFixture(),
+    saved = saveText(wardrobe),
+    reopened = reopen(saved),
+    link = readSurfaceAttachment(Reflect.get(reopened.child, 'surfaceAttachment'))
+  assert.ok(saved.startsWith('{"version":3,'))
+  assert.equal(saveText(reopened.wardrobe), saved)
+  assert.deepEqual(link, record)
+  assert.equal(JSON.stringify(reopened.items.slice(2)), unbound)
+  assert.deepEqual(await verifySurfaceAttachment(reopened.child, reopened.items, link), record)
+  // Local drafts keep the measured packed object in IndexedDB, which clones it.
+  /** @type {unknown} */
+  const measured = checkWardrobeSize(reopened.wardrobe).data,
+    draft = attachmentFixtureFrom(globalThis.structuredClone(measured))
+  assert.equal(saveText(draft.wardrobe), saved)
+})
+
+await test('a changed source reopens with its link intact for the live view to withhold', async () => {
+  const {wardrobe, record} = await linkedFixture(),
+    edited = saveText(wardrobe).replace('30,30,0]', '31,30,0]'),
+    reopened = reopen(edited)
+  assert.equal(saveText(reopened.wardrobe), edited)
+  assert.deepEqual(Reflect.get(reopened.child, 'surfaceAttachment'), record)
+  await assert.rejects(verifySurfaceAttachment(reopened.child, reopened.items, record), /source has changed/u)
+})
+
+await test('saving and reopening refuse a wrong version, owner, type, chain or face', async () => {
+  const {record, parent, child, items} = await linkedFixture(),
+    rest = items.slice(2),
+    /** @type {(change: object) => object} */
+    linked = change => ({...child, surfaceAttachment: {...record, ...change}}),
+    broken = [
+      [child, ...rest],
+      [parent, linked({owner: 'other-0'}), ...rest],
+      [parent, linked({owner: attachmentChild.id}), ...rest],
+      [parent, linked({sites: [1, 0, 2]}), ...rest],
+      [parent, linked({triangle: 2}), ...rest],
+      [parent, linked({part: 1}), ...rest],
+      [parent, linked({region: 'other'}), ...rest],
+      [{...parent, surfaceAttachment: record}, child, ...rest]
+    ]
+  for (const layers of broken) {
+    assert.throws(() => normalizeWardrobe({items: layers, version: 3}), wardrobeRefusal)
+    assert.throws(() => packWardrobe({items: layers}), wardrobeRefusal)
+  }
+  for (const version of [1, 2]) {
+    assert.throws(() => normalizeWardrobe({items, version}), wardrobeRefusal)
+  }
+  assert.throws(() => normalizeWardrobe({items: rest, version: 3}), wardrobeRefusal)
+})
+
+await test('a link cannot be broken by a fit edit, a reset or a mesh replacement', async () => {
+  const {wardrobe, record} = await linkedFixture(),
+    live = reopen(saveText(wardrobe)),
+    before = JSON.stringify(live.child)
+  for (const key of ['scale', 'turn']) {
+    assert.throws(() => editRegion(live.child, 'whole', 'fit', key, 110), wardrobeRefusal)
+  }
+  assert.throws(() => resetRegion(live.child, 'whole'), wardrobeRefusal)
+  assert.equal(JSON.stringify(live.child), before)
+  editRegion(live.child, 'whole', 'material', 'color', '#123456')
+  // A garment has no fit settings, so its reset and fit edits leave the linked source alone.
+  editRegion(live.parent, 'whole', 'fit', 'scale', 110)
+  resetRegion(live.parent, 'whole')
+  assert.equal(await attachmentSource(live.parent), record.source.parent)
+  assert.equal(await attachmentSource(live.child), record.source.child)
+  const worn = normalizeWardrobe(packWardrobe(live.wardrobe))
+  assert.ok(worn)
+  assert.throws(() => startReplacement(worn), /Unbind/u)
+})
+
+await test('New Human fingerprints a linked decoration one layer at a time', async () => {
+  const {wardrobe, items, child, record} = await linkedFixture(),
+    ctx = {s: {engine: 'epic', look: {}, wardrobe}},
+    nodes = {previews: {outputs: {}}},
+    /** @type {() => Promise<unknown>} */
+    stamp = async () => {
+      /** @type {unknown} */
+      const live = await apparelBindings(ctx, nodes)({id: 'apparel-1'}, [attachmentChild.id])
+      assert.ok(typeof live === 'object' && live !== null && 'stamp' in live)
+      return live.stamp
+    },
+    linked = await stamp()
+  Reflect.set(child, 'surfaceAttachment', {...record, triangle: 1})
+  assert.notEqual(await stamp(), linked)
+  Reflect.deleteProperty(child, 'surfaceAttachment')
+  assert.notEqual(await stamp(), linked)
+  assert.equal(items.length, others.length + 2)
+})
+
+await test('an import that trips the link check tells the user to unbind', async () => {
+  const {wardrobe, items, record} = await linkedFixture()
+  Reflect.set(items[1] ?? {}, 'surfaceAttachment', {...record, triangle: 1})
+  assert.throws(
+    () => packWardrobe(wardrobe),
+    error => isKnownRefusal(error) && /Unbind/u.test(error.message)
+  )
 })
