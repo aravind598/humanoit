@@ -350,6 +350,29 @@ async function verifyExportAction() {
   assert.equal(await exportAsset(measures, 'csv', readReport, {names: 'original'}), true)
 }
 
+async function verifyChangingObj() {
+  const {source, item, child} = await attachedProp()
+  /** @type {{wardrobe: {items: (typeof child | typeof item)[]}}} */
+  const state = {wardrobe: {items: [child]}}
+  const pending = obj(source, 'Test', state)
+  state.wardrobe = {items: [item]}
+  await assert.rejects(pending, unsupportedSurface)
+  assert.match(await obj(source, 'Test', state), /Panel/u)
+  const figure = {
+    ...source.figure,
+    /** @template Result @param {() => Result} collect */
+    withSourcePortrait(collect) {
+      const prepared = collect()
+      state.wardrobe = {items: [{...child, visible: false}]}
+      return prepared
+    }
+  }
+  await assert.rejects(async () => {
+    await obj({...source, figure}, 'Test', state)
+  }, unsupportedSurface)
+  assert.equal(state.wardrobe.items[0]?.visible, false)
+}
+
 async function verifyLateAttachment() {
   const {exportAsset, packAssembly} = await import('../../src/app/export.js')
   const {source, state, item} = await attachedProp(),
@@ -440,6 +463,7 @@ test('global size scales the exported skin, joint and accessory together, once p
   await t.test('GLB and OBJ refuse a surface attachment without changing source geometry', verifySurfaceExport)
   await t.test('mesh export actions refuse surface attachments before preparing a file', verifyExportAction)
   await t.test('a new attachment stops a pending export before delivery', verifyLateAttachment)
+  await t.test('OBJ guards both entry and portrait preparation', verifyChangingObj)
 })
 
 test('the fitted height and its target stay independent of global size',()=>{

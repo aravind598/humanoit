@@ -378,11 +378,18 @@ export async function glb(stage,title,resolution,rig,{state=rig?.state,onGarment
   }finally{dispose()}
 }
 export async function obj(stage,title,state){
+  checkSurfaceExport(state)
   const {OBJExporter}=await import('three/addons/exporters/OBJExporter.js')
   checkSurfaceExport(state)
   const {out,dispose}=prepare(stage,title,null,false)
   try{
+    checkSurfaceExport(state)
+    if (!(out instanceof T.Group)) {
+      throw new Error('Cannot prepare the OBJ scene.')
+    }
     scaleExport(out,state)
-    return new OBJExporter().parse(out)
+    const text = new OBJExporter().parse(out)
+    checkSurfaceExport(state)
+    return text
   }finally{dispose()}
 }
