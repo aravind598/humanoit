@@ -1,5 +1,5 @@
 import {type Mesh, joinParts} from './part-join.ts'
-import {addGarment, createWardrobe} from '../../src/clothing/wardrobe.js'
+import {addGarment, createWardrobe, normalizeWardrobe} from '../../src/clothing/wardrobe.js'
 import {checkWardrobeSize} from '../../src/clothing/wardrobe-size.js'
 import {normals} from '../../src/math/mesh.js'
 import {z} from 'zod'
@@ -161,7 +161,8 @@ const lanes = {triangle: 3, uv: 2, xyz: 3},
   // The joined layer: its two parts are the remainder, then the rebuilt part snapped onto it.
   layerOf = (bytes: Bytes): Layer => {
     const text = new globalThis.TextDecoder().decode(Uint8Array.from(bytes)),
-      [item] = joined.parse(JSON.parse(text)).items
+      // The reader puts the packed textures back.
+      [item] = joined.parse(normalizeWardrobe(JSON.parse(text))).items
     return {...item, ...packet.parse(item)}
   },
   // Write the joined layer again with one part.
