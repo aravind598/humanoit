@@ -366,11 +366,13 @@ test('a surface child stages only the current owned native prop cut', async () =
   geometry.setIndex(indexAttribute)
   // Native authored objects are mutable. A same-reference edit must not authorize the old cut.
   const stale = reviewAfterUpdate()
-  editRegion(linked, 'whole', 'fit', 'scale', 125)
+  assert.throws(() => editRegion(linked, 'whole', 'fit', 'scale', 125), /Unbind the surface attachment/u)
+  // The editor now refuses that edit. Change the record in place, as a stray writer still could.
+  assert.ok(Reflect.set(linked.regions.whole.fit, 'scale', 125))
   assert.equal(stale.apply(parent, attachment).kind, 'unavailable')
   assert.deepEqual(currentPoints(), jointPose)
   reviewAfterUpdate()
-  editRegion(linked, 'whole', 'fit', 'scale', 113)
+  assert.ok(Reflect.set(linked.regions.whole.fit, 'scale', 113))
   layer.update(posed, linked, 0)
   /** @type {unknown} */
   const authored = Reflect.get(linked, 'geometry')
