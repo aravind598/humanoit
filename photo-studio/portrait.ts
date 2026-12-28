@@ -13,6 +13,7 @@ import {
   WebGPURenderer
 } from 'three/webgpu'
 import {element} from './controls.ts'
+import {dressEyes} from './eye.ts'
 import {isScene} from './lighting.ts'
 import {shade} from './shade.ts'
 
@@ -125,6 +126,7 @@ class PortraitLook {
   readonly #fov: number
   readonly #classic: Classic
   #applied: Applied | undefined
+  #restoreEyes: (() => void) | undefined
 
   public constructor(renderer: unknown, scene: unknown, camera: unknown, classic: Readonly<Classic>) {
     if (!(renderer instanceof WebGPURenderer) || !isScene(scene) || !(camera instanceof PerspectiveCamera)) {
@@ -162,6 +164,8 @@ class PortraitLook {
     this.#scene.remove(...classic)
     this.#scene.add(...lamps)
     this.#applied = {restoreHair, shading, classic, lamps, pipeline, smoothed}
+    // Last, as the eyes read the lamps from the scene. A failure here is undone by `off`.
+    this.#restoreEyes = dressEyes(this.#scene)
   }
 
   public off(): void {
@@ -172,6 +176,8 @@ class PortraitLook {
     this.#applied = undefined
     this.#scene.remove(...applied.lamps)
     this.#scene.add(...applied.classic)
+    this.#restoreEyes?.()
+    this.#restoreEyes = undefined
     applied.restoreHair()
     applied.shading.release()
     for (const lamp of applied.lamps) {
