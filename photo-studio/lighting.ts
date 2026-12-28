@@ -169,4 +169,4 @@ class PortraitLights {
   }
 }
 
-export {addClassicLamps, PortraitLights}
+export {addClassicLamps, isScene, PortraitLights}

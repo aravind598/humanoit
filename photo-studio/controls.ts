@@ -395,4 +395,4 @@ function bindControls(panel: Preview): void {
   })
 }
 
-export {bindControls, bindLive}
+export {bindControls, bindLive, element}

@@ -7,10 +7,12 @@ import {
   PassNode,
   PerspectiveCamera,
   RenderPipeline,
-  Scene,
+  type Scene,
   Vector3,
   WebGPURenderer
 } from 'three/webgpu'
+import {element} from './controls.ts'
+import {isScene} from './lighting.ts'
 
 // Colours and powers of the editor's Portrait study rig in src/studio/rig-light.js. Offsets in metres
 // from the lit target, before the rig's turn about the vertical axis.
@@ -55,30 +57,12 @@ function directional(color: string, power: number, offset: Readonly<Vector3>): D
   return light
 }
 
-function isScene(value: unknown): value is Scene {
-  return value instanceof Scene
-}
-
-function element(selector: string): Element & {disabled?: boolean; checked?: boolean} {
-  const result = globalThis.document.querySelector(selector)
-  if (!result) {
-    throw new Error('Missing Photo Studio control')
-  }
-  return result
-}
-
 function studioLamps(): readonly (DirectionalLight | HemisphereLight)[] {
   const rest = others.map(({color, power, x, y, z}) =>
     directional(color, power, new Vector3(x, y, z).applyAxisAngle(upAxis, radians(turn)))
   )
   const sky = new HemisphereLight(ambient.sky, ambient.ground, ambient.power * exposure)
   return [directional(key.color, key.power, keyOffset()), ...rest, sky]
-}
-
-interface Calmed {
-  readonly mesh: Mesh
-  readonly original: MeshPhysicalMaterial
-  readonly calm: MeshPhysicalMaterial
 }
 
 function isMesh(node: unknown): node is Mesh {
@@ -88,7 +72,7 @@ function isMesh(node: unknown): node is Mesh {
 // Fitted hair keeps its own material, but these lamps turn its anisotropic highlight into white holes
 // and grey patches, so it is drawn with that highlight off. Returns what puts the originals back.
 function calmHair(scene: Readonly<Pick<Scene, 'traverse'>>): () => void {
-  const changed: Calmed[] = []
+  const undo: (() => void)[] = []
   scene.traverse((node: unknown) => {
     if (
       !isMesh(node) ||
@@ -102,12 +86,14 @@ function calmHair(scene: Readonly<Pick<Scene, 'traverse'>>): () => void {
     calm.anisotropy = none
     calm.specularIntensity = none
     node.material = calm
-    changed.push({mesh: node, original, calm})
+    undo.push(() => {
+      node.material = original
+      calm.dispose()
+    })
   })
   return (): void => {
-    for (const {mesh, original, calm} of changed) {
-      mesh.material = original
-      calm.dispose()
+    for (const restore of undo) {
+      restore()
     }
   }
 }
@@ -117,6 +103,8 @@ interface Applied {
   readonly classic: readonly DirectionalLight[]
   readonly lamps: ReturnType<typeof studioLamps>
   readonly pipeline: RenderPipeline
+  // Owns the 4x render target, which disposing the pipeline leaves allocated.
+  readonly smoothed: PassNode
 }
 
 // The path tracer's side of the preview, which the look stands in for while it is on.
@@ -159,9 +147,10 @@ class PortraitLook {
     const lamps = studioLamps()
     const smoothed = new PassNode(PassNode.COLOR, this.#scene, this.#camera, {samples})
     const pipeline = Object.assign(new RenderPipeline(this.#renderer), {outputNode: smoothed})
+    const restoreHair = calmHair(this.#scene)
     this.#scene.remove(...classic)
     this.#scene.add(...lamps)
-    this.#applied = {restoreHair: calmHair(this.#scene), classic, lamps, pipeline}
+    this.#applied = {restoreHair, classic, lamps, pipeline, smoothed}
   }
 
   public off(): void {
@@ -177,6 +166,7 @@ class PortraitLook {
       lamp.dispose()
     }
     applied.pipeline.dispose()
+    applied.smoothed.dispose()
   }
 
   // Sets the lens, and stands the camera further back from the target for the same framing.
@@ -194,9 +184,19 @@ class PortraitLook {
   }
 
   public draw(side: number): void {
-    if (this.#applied) {
-      this.#renderer.setSize(side, side)
+    if (!this.#applied) {
+      return
+    }
+    const renderer = this.#renderer
+    const {outputColorSpace, toneMapping} = renderer
+    renderer.setSize(side, side)
+    try {
       this.#applied.pipeline.render()
+    } finally {
+      // Three puts these back only when a draw succeeds.
+      Object.assign(renderer, {outputColorSpace, toneMapping})
+      renderer.setRenderTarget(null)
+      renderer.setMRT(null)
     }
   }
 
@@ -257,25 +257,29 @@ interface Panel {
   readonly change: () => void
 }
 
-function bindPortrait(look: Readonly<Pick<PortraitLook, 'on' | 'off'>>, panel: Panel): void {
+function bindPortrait(look: Readonly<Pick<PortraitLook, 'on' | 'off' | 'show'>>, panel: Panel): void {
   const box = element('#portrait')
   const note = element('#job')
   panel.resources.own(() => {
     look.off()
   })
   const apply = (): void => {
-    if (box.checked === true) {
+    if (box.checked) {
       look.on()
-    } else {
-      look.off()
-      panel.tracer.resize(panel.px())
+      panel.change()
+      // The first frame builds the shaders, so it is drawn here, where a failure unticks the box.
+      look.show(panel.px())
+      panel.refresh()
+      return
     }
+    look.off()
+    panel.tracer.resize(panel.px())
     panel.refresh()
     panel.change()
   }
   // Advanced RT and live reflections need the classic scene, so either one unticks the box before it starts.
   const yieldTo = (): void => {
-    if (box.checked === true) {
+    if (box.checked) {
       box.checked = false
       apply()
     }
