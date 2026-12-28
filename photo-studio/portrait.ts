@@ -15,6 +15,7 @@ import {
 } from 'three/webgpu'
 import {element} from './controls.ts'
 import {dressEyes} from './eye.ts'
+import {fittedHair} from './hair.ts'
 import {isScene} from './lighting.ts'
 import {shade} from './shade.ts'
 import {dressSkin} from './skin.ts'
@@ -39,7 +40,7 @@ const half = 2
 const straight = 180
 const none = 0
 // The editor's exported lashes: their highlight as in src/portrait/head-material.js, and the share of
-// their colour kept, as these lamps cast no shadow on them and turn them pale grey.
+// their colour kept, as these lamps turn their thin blended cards pale grey.
 const lash = {name: 'Lashes', shine: 0.04, shade: 0.4}
 const upAxis = new Vector3(none, 1, none)
 
@@ -79,8 +80,8 @@ function isMesh(node: unknown): node is Mesh {
   return node instanceof Mesh
 }
 
-// Fitted hair keeps its own material, but these lamps turn its anisotropic highlight into white holes
-// and grey patches, so it is drawn with that highlight off.
+// Other fitted hair keeps its own material, but these lamps turn its anisotropic highlight into white
+// holes and grey patches, so it is drawn with that highlight off.
 function calmHair(material: unknown): MeshPhysicalMaterial | undefined {
   if (!(material instanceof MeshPhysicalMaterial) || material.anisotropy <= none) {
     return undefined
@@ -116,7 +117,7 @@ function calmStrands(scene: Readonly<Pick<Scene, 'traverse'>>): () => void {
       return
     }
     const original = node.material
-    const calm = calmLashes(original) ?? calmHair(original)
+    const calm = calmLashes(original) ?? fittedHair(node) ?? calmHair(original)
     if (!calm) {
       return
     }
