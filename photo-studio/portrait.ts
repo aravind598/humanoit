@@ -18,6 +18,7 @@ import {dressEyes} from './eye.ts'
 import {isScene} from './lighting.ts'
 import {shade} from './shade.ts'
 import {dressSkin} from './skin.ts'
+import {widenStrands} from './strands.ts'
 
 // Colours and powers of the editor's Portrait study rig in src/studio/rig-light.js. Offsets in metres
 // from the lit target, before the rig's turn about the vertical axis.
@@ -191,7 +192,13 @@ class PortraitLook {
       beauty: smoothed,
       key: lamps[0]
     })
-    const restoreStrands = calmStrands(this.#scene)
+    const uncalm = calmStrands(this.#scene)
+    // After calming, so the widened lashes keep their darker colour.
+    const narrow = widenStrands(this.#scene)
+    const restoreStrands = (): void => {
+      narrow()
+      uncalm()
+    }
     this.#scene.remove(...classic)
     this.#scene.add(...lamps)
     this.#applied = {restoreStrands, shading, classic, lamps, pipeline, smoothed}

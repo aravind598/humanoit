@@ -4,6 +4,7 @@ import {createServer} from 'node:http'
 import {once} from 'node:events'
 import {
   BoxGeometry,
+  BufferAttribute,
   BufferGeometry,
   Color,
   DataTexture,
@@ -15,6 +16,7 @@ import {
   MeshPhysicalMaterial,
   MeshPhysicalNodeMaterial,
   MeshStandardMaterial,
+  MeshStandardNodeMaterial,
   PassNode,
   PerspectiveCamera,
   PlaneGeometry,
@@ -38,6 +40,7 @@ import {addClassicLamps} from './lighting.ts'
 import {bindPortrait, PortraitLook} from './portrait.ts'
 import {skinAreas} from './skin-areas.ts'
 import {dressSkin} from './skin.ts'
+import {widenStrands} from './strands.ts'
 import {reflectionSession} from './reflection-session.js'
 import {lifetime} from './lifetime.js'
 import {releaseScene} from './scene-resources.js'
@@ -1118,4 +1121,67 @@ await test('the areas go onto the skin with its material and come off again, or 
   assert.ok(bare instanceof MeshPhysicalNodeMaterial)
   assert.deepEqual([bare.colorNode, bare.roughnessNode, marked().length], [null, null, 0])
   plain()
+})
+
+// Two stations of one ribbon, by default 0.2 mm across with the texture u and v of the editor's export.
+function ribbon(width = 0.0002, swapped = false) {
+  const geometry = new BufferGeometry()
+  const position = [0, 0, 0, width, 0, 0, 0, 0.01, 0, width, 0.01, 0]
+  let uv = [0, 0, 1, 0, 0, 1, 1, 1]
+  if (swapped) {
+    uv = [0, 0, 0, 1, 1, 0, 1, 1]
+  }
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(position), 3))
+  geometry.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2))
+  return geometry
+}
+
+/** @param {string} name */
+function hairs(name, width = 0.0002, swapped = false, transparent = true) {
+  return new Mesh(ribbon(width, swapped), new MeshStandardMaterial({name, transparent, opacity: 0.8}))
+}
+
+await test('brow and lash ribbons are widened and restored exactly', t => {
+  const brows = hairs('Eyebrows')
+  const lashes = new Mesh(ribbon(), new MeshPhysicalMaterial({name: 'Lashes', transparent: true}))
+  lashes.material.specularIntensity = 0.04
+  const originals = [brows.material, lashes.material]
+  const freed = t.mock.method(brows.geometry, 'dispose')
+  const restore = widenStrands(new Scene().add(brows, lashes))
+  const wide = /** @type {unknown} */ (brows.material)
+  const lashed = /** @type {unknown} */ (lashes.material)
+  assert.ok(wide instanceof MeshStandardNodeMaterial && lashed instanceof MeshPhysicalNodeMaterial)
+  assert.deepEqual([wide.opacity, wide.transparent, lashed.specularIntensity], [0.8, true, 0.04])
+  assert.ok(wide.vertexNode && wide.opacityNode)
+  // Each edge is offset from the centre line by half the width, away from the other.
+  const offsets = brows.geometry.getAttribute('strandHalf')
+  assert.ok(Math.abs(offsets.getX(0) + 0.0001) < 1e-9 && offsets.getX(1) === -offsets.getX(0))
+  const released = t.mock.method(wide, 'dispose')
+  restore()
+  assert.deepEqual([brows.material, lashes.material], originals)
+  assert.equal(brows.geometry.hasAttribute('strandHalf'), false)
+  assert.deepEqual([freed.mock.callCount(), released.mock.callCount()], [1, 1])
+})
+
+await test('other materials and geometry that is not a paired ribbon are left alone', () => {
+  const odd = hairs('Eyebrows')
+  odd.geometry.setAttribute('position', new BufferAttribute(new Float32Array(9), 3))
+  const bare = hairs('Eyebrows')
+  bare.geometry.deleteAttribute('uv')
+  const meshes = [
+    hairs('Hair'),
+    hairs('Lashes', 0.0002, false, false),
+    hairs('Lashes', 0.01),
+    hairs('Eyebrows', 0.0002, true),
+    odd,
+    bare
+  ]
+  const worn = () => Array.from(meshes.keys(), at => meshes[at]?.material)
+  const materials = worn()
+  widenStrands(new Scene().add(...meshes))
+  assert.deepEqual(worn(), materials)
+  assert.equal(
+    Array.from(meshes.keys()).some(at => meshes[at]?.geometry.hasAttribute('strandHalf') === true),
+    false
+  )
 })
