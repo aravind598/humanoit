@@ -231,16 +231,100 @@ const panel = (reordered = false, twins = false) => {
     name: 'panel.glb'
   }
 }
+
+/**
+ * @template {Readonly<{close: () => Promise<void>}>} Browser
+ * @param {Readonly<{listen: () => Promise<unknown>, close: () => Promise<void>}>} server - Owned preview server.
+ * @param {() => Promise<Browser>} launch - Acquires the browser only after listen.
+ * @param {(browser: Readonly<Browser>) => Promise<void>} check - Checks the acquired browser.
+ */
+const withPreview = async (server, launch, check) => {
+  // Register each acquired resource before the next fallible step. Stack disposal
+  // closes in reverse order and preserves the check failure if cleanup also fails.
+  await using cleanup = new AsyncDisposableStack()
+  cleanup.defer(async () => {
+    await server.close()
+  })
+  await server.listen()
+  const browser = await launch()
+  cleanup.defer(async () => {
+    await browser.close()
+  })
+  await check(browser)
+}
+
+/** @param {'launch' | 'page' | 'both' | 'close'} mode - One synthetic failure path. */
+const checkCleanup = async mode => {
+  /** @type {string[]} */
+  const calls = []
+  const primary = new Error('Preview check failed.')
+  const shutdown = new Error('Browser shutdown failed.')
+  const server = {
+    listen: async () => {
+      await Promise.resolve()
+      calls.push('listen')
+    },
+    close: async () => {
+      await Promise.resolve()
+      calls.push('server close')
+    }
+  }
+  const launch = async () => {
+    await Promise.resolve()
+    if (mode === 'launch') {
+      throw primary
+    }
+    return {
+      close: async () => {
+        await Promise.resolve()
+        calls.push('browser close')
+        if (mode === 'both' || mode === 'close') {
+          throw shutdown
+        }
+      }
+    }
+  }
+  const check = async () => {
+    await Promise.resolve()
+    if (mode !== 'close') {
+      throw primary
+    }
+  }
+  const [outcome] = await Promise.allSettled([withPreview(server, launch, check)])
+  if (outcome.status !== 'rejected') {
+    throw new Error(`${mode}: expected rejection.`)
+  }
+  /** @type {unknown} */
+  const failure = outcome.reason
+  const expected =
+    mode === 'launch' ? ['listen', 'server close'] : ['listen', 'browser close', 'server close']
+  verify(`${mode}: exactly-once cleanup in reverse order`, calls.join('|') === expected.join('|'))
+  verify(
+    `${mode}: primary and cleanup errors are diagnosable`,
+    mode === 'both'
+      ? failure instanceof SuppressedError && failure.suppressed === primary && failure.error === shutdown
+      : failure === (mode === 'close' ? shutdown : primary)
+  )
+}
+
 const run = async () => {
+  await Promise.all([
+    checkCleanup('launch'),
+    checkCleanup('page'),
+    checkCleanup('both'),
+    checkCleanup('close')
+  ])
   const server = await createServer({
     configFile: 'scripts/fit/part-review.config.ts',
     logLevel: 'error',
     root: 'scripts/fit',
     server: {port: 0}
   })
-  await server.listen()
-  const browser = await chromium.launch({args: ['--enable-unsafe-swiftshader'], channel: 'chrome'})
-  try {
+  const launch = async () => {
+    const browser = await chromium.launch({args: ['--enable-unsafe-swiftshader'], channel: 'chrome'})
+    return browser
+  }
+  await withPreview(server, launch, async browser => {
     const page = await browser.newPage({viewport: size})
     /** @type {string[]} */
     const problems = []
@@ -709,12 +793,15 @@ const run = async () => {
     await canvas.click({position: {x: 248, y: 483}})
     verify('front primitive in exploded view', (await list.inputValue()) === 'node:0/primitive:2')
     verify(problems.join('\n'), problems.length === 0)
-  } finally {
-    await browser.close()
-    await server.close()
-  }
+  })
 }
 run().catch((/** @type {unknown} */ error) => {
-  globalThis.console.error(error)
+  // Node's default console output hides the nested errors of SuppressedError.
+  let failure = error
+  while (failure instanceof SuppressedError) {
+    globalThis.console.error(failure.error)
+    failure = failure.suppressed
+  }
+  globalThis.console.error(failure)
   globalThis.process.exitCode = 1
 })
