@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {Quaternion,Vector3,Euler} from 'three'
-import {readSoma,somaClip} from '../../src/motion/soma.js'
+import {Quaternion, Vector3, Euler} from 'three'
+import {readSoma, somaClip} from '../../src/motion/soma.js'
 
 const identity = [0, 0, 0, 1],
   y = new Vector3(0, 1, 0),
@@ -55,33 +55,71 @@ test('SOMA bind correction, metric root, interpolation, seek and reset',()=>{
   }
   assert.ok(at(1).every(value => Math.abs(value) < 1e-10))
   assert.deepEqual(at(0.5), mid)
+  // take.js writes a captured frame into a view of the shared Float32 motion buffer.
+  const captured = new Float32Array(mid.length + 2).fill(7),
+    slot = captured.subarray(1, -1)
+  slot.fill(0)
+  pose(0.5, slot)
+  assert.deepEqual(slot, Float32Array.from(mid))
+  assert.equal(captured.at(0), 7)
+  assert.equal(captured.at(-1), 7)
+  assert.deepEqual(at(-1), at(0))
+  assert.deepEqual(at(2), at(1))
   assert.throws(() => clip.bind({...body, jointNames: ['root', 'pelvis']}, rest), /lowerarm_l/u)
 })
 
 test('SOMA rejects malformed or unsupported data before playback',async()=>{
-  for (const changes of [
-    {format: 'old'},
-    {fps: 0},
-    {fps: 100},
-    {frames: []},
-    {frames: Array.from({length: 122}, () => frame())},
-    {joints: ['Hips', 'Hips']},
-    {joints: ['Hips', '__proto__']},
-    {joints: ['LeftArm']},
-    {frames: [frame(), frame([0, 0, 0, 0])]},
-    {frames: [frame(), frame([Number.NaN, 0, 0, 1])]},
-    {frames: [frame(), frame(identity, Number.POSITIVE_INFINITY)]},
-    {frames: [frame(), frame(identity, 21)]},
-    {frames: [frame(), null]}
+  const version = 'expected version 1 of the converted clip.',
+    invalidRate = 'expected 1–60 fps.',
+    invalidJoints = 'include Hips and only unique supported body joints.',
+    invalidDuration = 'expected at least two samples and at most one minute.',
+    invalidRotation = 'invalid unit quaternion at frame 1',
+    invalidRoot = 'invalid root displacement at frame 1'
+  for (const {changes, message} of [
+    {changes: {format: 'old', extra: true}, message: version},
+    {changes: {extra: true, fps: 0}, message: 'unexpected clip field.'},
+    {changes: {fps: 0, joints: []}, message: invalidRate},
+    {changes: {fps: 100}, message: invalidRate},
+    {changes: {fps: '2'}, message: invalidRate},
+    {changes: {frames: []}, message: invalidDuration},
+    {changes: {frames: Array.from({length: 122}, () => frame())}, message: invalidDuration},
+    {changes: {joints: ['Hips', 'Hips']}, message: invalidJoints},
+    {changes: {joints: ['Hips', '__proto__']}, message: invalidJoints},
+    {changes: {joints: ['LeftArm'], frames: []}, message: invalidJoints},
+    {changes: {joints: ['Hips', 1]}, message: invalidJoints},
+    {changes: {frames: [frame(), frame([0, 0, 0, 0])]}, message: invalidRotation},
+    {changes: {frames: [frame(), frame([Number.NaN, 0, 0, 1])]}, message: invalidRotation},
+    {changes: {frames: [frame(), frame(identity, Number.POSITIVE_INFINITY)]}, message: invalidRoot},
+    {changes: {frames: [frame(), frame(identity, 21)]}, message: invalidRoot},
+    {changes: {frames: [frame(), {root: [21, 0, 0], q: []}]}, message: invalidRoot},
+    {changes: {frames: [frame(), {root: [0, 0, 0], q: []}]}, message: 'missing rotations at frame 1'},
+    {changes: {frames: [frame(), {extra: true, root: [], q: []}]}, message: 'unexpected sample field.'},
+    {changes: {frames: [frame(), 1]}, message: invalidRoot},
+    {changes: {frames: [frame(), null]}, message: 'unexpected sample field.'}
   ]) {
-    assert.throws(() => somaClip({...sample(), ...changes}), /SOMA-X/u)
+    assert.throws(() => somaClip({...sample(), ...changes}, reference), {
+      message: `SOMA-X motion: ${message}`
+    })
   }
+  assert.equal(
+    somaClip({...sample(), frames: Array.from({length: 121}, () => frame())}, reference).length,
+    60
+  )
   await assert.rejects(
-    readSoma(new globalThis.Blob(['{']), () => true),
+    readSoma(new globalThis.Blob(['{']), () => true, reference),
     /converted/u
   )
   await assert.rejects(
-    readSoma({size: 4_194_305}, () => true),
+    readSoma(
+      {
+        size: 4_194_305,
+        text: () => {
+          throw new Error('Oversized file was read')
+        }
+      },
+      () => true,
+      reference
+    ),
     /4 MiB/u
   )
 })
@@ -95,10 +133,10 @@ test('SOMA ignores a read completed after the character changed',async()=>{
         started = true
         await Promise.resolve()
         assert.equal(current, false)
-        return JSON.stringify(sample())
+        return '{'
       }
     },
-    pending = readSoma(file, () => current)
+    pending = readSoma(file, () => current, reference)
   assert.equal(started, true)
   current = false
   assert.equal(await pending, null)
