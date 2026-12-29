@@ -4,6 +4,7 @@ import {projectedState} from '../epic/projection.js'
 import {assembly} from './archive.js'
 import {Reader,assemble,directory,descriptor,writeDescriptor,fileBytes,requireDNA,equalBytes} from './format.js'
 import {readDefinition,writeDefinition,writeBehavior,checkBehavior} from './rig.js'
+import {guardExport,notePose,useTemplatePose} from './unreal59.ts'
 import {writeGeometry,readGeometry} from './geometry.js'
 import {metadata,restore,displayName} from './state.js'
 import {createIdentity,retainNative,preservedLayers,exportedSkin} from './identity.js'
@@ -48,6 +49,7 @@ export async function exportBodyDNA(b,m,{variant='combined',name,state,includeMe
   const table=await assembly()
   const layers={...table}
   if(native)for(const key of ['rbfb','rbfe','jbmd','twsw','mlbh'])layers[key]=native[key]
+  await guardExport(layers,table,native)
   layers.defn=native?.defn??writeDefinition(b,snapshot,table[variant+'Def'])
   layers.geom=native?.geom??writeGeometry(b,snapshot,table,variant)
   layers.bhvr=native?.bhvr??writeBehavior(table.bhvr,snapshot.globals,snapshot.balancedShoulders?b:null)
@@ -61,6 +63,7 @@ export async function importBodyDNA(b,file,{headOptions}={}){
   const bytes=await fileBytes(file)
   const {version,layers}=directory(bytes)
   const desc=descriptor(layers.get('desc').payload)
+  await useTemplatePose({version,layers},assembly)
   const local=import.meta.env?.HUMANOIT_PROFILE_ONLY
   const schema=local?await import('./import-layout.js'):await assembly()
   const fixed=layers.get('defn').payload.length===19828?await fixedIdentity(layers,schema):null
@@ -85,6 +88,7 @@ export async function importBodyDNA(b,file,{headOptions}={}){
   const info={version,variant,fixed,...(posed?{posed}:{}),mesh:variant+'_lod0_mesh',vertices:meshes[0].positions.length/3,
     joints:b.jointNames.length,lods:meshes.length,counts:meshes.map(m=>m.positions.length/3),
     database:desc.database,solvers:72,hasState:!!editor.state}
+  await notePose(info,layers)
   const name=displayName(desc.name||file?.name?.replace(/\.dna$/i,''))
   const scale=editor.state?.scale??1
   const model=scale===1?b:projectedState(b,{scale,floor:true,head:editor.state?.head})

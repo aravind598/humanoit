@@ -52,7 +52,7 @@ const change=z.strictObject({metrics:z.record(name,value.nullable()),landmarks:z
   changedRegions:z.array(name).max(64),bounds:box})
 /**
  * @typedef {'ignoredAlpha' | 'invalidPbr' | 'textureWithoutUV'} MaterialCode
- * @typedef {Readonly<{color?: readonly number[] | null, metallic?: number | null, missingUV: readonly string[], mode: string, opacity: number | null, roughness?: number | null, slot: number}>} Reading
+ * @typedef {Readonly<{color?: readonly number[] | null | undefined, metallic?: number | null | undefined, missingUV: readonly string[], mode: string, opacity: number | null, roughness?: number | null | undefined, slot: number}>} Reading
  * @typedef {Readonly<{field: string, slot?: number, value?: unknown}>} Fault
  * @typedef {Readonly<{readings: readonly Reading[], total: number}>} Finishes
  */
@@ -286,7 +286,7 @@ export const diagnosticResult=z.union([unavailable,z.strictObject({
     },
     /**
      * @param {string} code - A limit check.
-     * @param {Readonly<{limits?: Readonly<{requested: object, checks: readonly Readonly<{code: string, exceeded?: boolean | null, observed?: number | null}>[]}>, snapshot?: object}>} audit - Surface audit.
+     * @param {Readonly<{limits?: Readonly<{requested: object, checks: readonly Readonly<{code: string, exceeded?: boolean | null, observed?: number | null}>[]}> | undefined, snapshot?: object | undefined}>} audit - Surface audit.
      * @returns {Readonly<{exceeded?: boolean | null, faces?: readonly number[], joints?: readonly object[], limit?: number | readonly number[], lowerBound?: boolean, observed?: number | null, vertices?: readonly number[]}> | undefined} Nothing for a limit that was not asked for. No numeric `observed` means unknown.
      */
     result(code, {limits, snapshot}) {

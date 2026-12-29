@@ -1,6 +1,7 @@
 import {Box3} from 'three'
 import {underLayer} from '../clothing/definitions.js'
 import {packWardrobe} from '../clothing/wardrobe.js'
+import {packLinkedLayer} from '../clothing/surface-attachment.ts'
 import {hasClothing} from '../clothing/visibility.js'
 import {CommandError} from '../automation/errors.js'
 import {isPiece,isApparel,apparelNextStep} from './apparel.js'
@@ -58,7 +59,7 @@ export function apparelBindings(ctx,nodes){
   function layerKey(item){
     if(!keys.has(item)){
       const {region,name,...layer}=item
-      const packed=packWardrobe({items:[layer]})
+      const packed=packLinkedLayer(layer,packWardrobe)
       keys.set(item,digest(item.type==='sandTop'?[packed,'measured-chest-1']:packed))
     }
     return keys.get(item)

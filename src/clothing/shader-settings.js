@@ -99,7 +99,7 @@ function sections(id){
     num('wrinkleStrength','Wrinkle strength',9,25,.1),
     num('tensionNormalBoost','Tension boost',1.5,5,.01),
     tex('baseWrinkleMap','Rest wrinkle normal'),tex('wrinkleMap','Fold normal'))
-  const maps=group('Texture maps',num('mapScale','Repeats per meter',4,80,.1,.1),
+  const maps=group('Texture maps',num('mapScale','Repeats per UV unit',4,80,.1,.1),
     tex('colorMap','Base color'),tex('normalMap','Surface normal'),
     tex('roughnessMap','Roughness'),tex('opacityMap','Opacity'),tex('occlusionMap','Ambient occlusion'))
   const result=[body,weave,strain]
@@ -126,7 +126,9 @@ function sections(id){
     num('stripeOffset','Hem offset',5,80,.5,0,'mm'),num('stripeWidth','Stripe width',8,40,.5,.5,'mm'),
     num('stripeGap','Gap',4,40,.5,0,'mm')))
   if(id==='hosiery')result.push(coverage,pearl)
-  if(id==='lace')result.push(group('Openwork',num('laceScale','Repeats per meter',45,160,.5,5),num('laceDensity','Lace density',.5)))
+  if (id === 'lace') {
+    result.push(group('Openwork', num('laceScale', 'Repeats per UV unit', 45, 160, 0.5, 5), num('laceDensity', 'Lace density', 0.5)))
+  }
   if(id==='silk')result.push(detail)
   if(gloss||id==='hosiery')result.push(fibers,rim)
   return [...result,maps]
@@ -158,6 +160,11 @@ function valid(field,value){
     case 'texture':return typeof value==='string'&&(value===''||(value.length<=1500000&&/^data:image\/(?:png|webp|jpeg);base64,[a-zA-Z0-9+/]+={0,2}$/.test(value)))
   }
 }
+/**
+ * A replacement must distinguish a supplied default from ignored metadata before normalization.
+ * @type {(field: Readonly<{type: string}>, value: unknown) => boolean | undefined}
+ */
+export const validMaterialValue = valid
 export function normalizeMaterial(input,fallback='woven'){
   const preset=typeof fallback==='string'?fallback:fallback?.shader
   const id=schema.has(input?.shader)?input.shader:schema.has(preset)?preset:'woven'

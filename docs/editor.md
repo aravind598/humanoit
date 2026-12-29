@@ -186,7 +186,9 @@ To match a photo, work on the fringe separately or keep a style in your projects
 2. To settle the cloth, install the [optional cloth tools](companion.md#optional-models-and-solvers) first. On a supported Mac, run `npm run setup:cloth` from the checkout. With the garment selected, choose **Bake drape**. After a fit change, choose **Rebake**.
 3. Open **Animation → Library**, play **Idle**, then pause. Choose **Keep this frame** to save the pose with the character. During a preview, <kbd>Space</kbd> toggles playback and <kbd>Esc</kbd> restores the previous pose.
 
-To preview a local animation, choose **Import GLB, FBX or bake**. GLB and FBX clips can be up to 256 MB (256,000,000 bytes). Larger clips leave playback undisturbed. Native `.uhmotion` bakes use their existing validation.
+To preview a local animation, choose **Import GLB, FBX or bake**. GLB and FBX clips can be up to 256 MB (256,000,000 bytes). Larger clips leave playback undisturbed. A pending import is discarded when you use Stop or <kbd>Esc</kbd>, switch projects, choose a pose, or keep a frame. Once you have chosen its file, it is also discarded by a newer file or by starting other playback. Changing pages, editing the same character (including undo and redo) or an assistant garment review keeps it, except for SOMA-X imports, which also need the character and Library page unchanged. Native `.uhmotion` bakes use their existing validation.
+
+To pin a rigid decoration to a garment, see [Attach a decoration](surface-attachment.md).
 
 To make a clip from a sentence, see [Make a motion from a prompt](prompted-motion.md).
 
@@ -261,3 +263,15 @@ Open **Settings** from the project bar or press <kbd>Ctrl</kbd> + <kbd>,</kbd> (
 - **This computer** holds Companion packages and provider settings. Optional Google and Tripo jobs send selected inputs to those services and can incur charges. Disabling an integration leaves the key stored and does not cancel submitted jobs.
 
 For more, see [voice, portrait hair and solver setup](companion.md#optional-models-and-solvers), [portrait hair usage limits](../public/licenses/SAFE-Hair.txt) and [connecting an MCP assistant](browser-and-mcp.md#try-it-locally).
+
+## Unreal Engine 5.9 faces and bodies
+
+**Open → Import file** reads the head and body `.dna` files that Unreal Engine 5.9 exports, in the one layout checked so far. Head files are DNA 2.5 and body files 2.8; a different layout is refused. Both the web build and the development server read head files.
+
+- The shape is imported. Skin, hair, brows, lashes, eye colour and makeup are Humanoit's own.
+- Expressions use Humanoit's rig, not the one in the file. On the one head checked, the face surface ended up 0.1 to 0.3 mm away on average and 1.4 mm at most for smile, laugh, surprise, blink, show teeth and concern, computed from the file's joint and skin data with the same control values.
+- A head is moved to the editor's own height, so it sits on any body.
+- The development server (`npx vite`) takes the pose correction data from Humanoit's template. The web build, including the editor that `npm run dev` starts and the hosted site, does not include that data: it keeps the file's own, which differs by under 0.04 degrees, and the load message says so. Posing in the editor is the same either way: the editor does not pose the body with the file's pose data.
+- Saving keeps the original file. Exporting DNA writes 2.5.
+
+Body support was checked with six stock characters between 158 and 192 cm, head support with one.
