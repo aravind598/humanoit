@@ -89,6 +89,7 @@ For stylized proportions, a drawing or a render switch, read `humanoit://styliza
 
 - Inspect first. Slider work needs control. Images additionally need capture permission. Leave file access off for visual edits.
 - Search `humanoit_list_controls` by query, then use exact IDs to read the small set you intend to change. Respect locks, units and ranges.
+- For gaze, call `humanoit_list_controls` with `{"gazeProvenance":true}` to read only the native `gazeOverride.eyeLook...` directions. Read-only 0 means inherited; 1 means a saved per-eye override, even if its activation value is zero. Normal queries still report the actual numeric sliders. With Face Fidelity off, saved per-eye values mask the corresponding shared direction; Face Fidelity on clears older overrides for the edited axis. Use the native Center gaze command when the artist wants to clear them; never clear overrides automatically.
 - For a face, call `humanoit_capture` with `{"angle":"triptych","focus":"head","width":1536,"height":512}`. Read left to right as front, three-quarter and left profile. Keep framing, pose and lighting constant.
 - Send one small batch to `humanoit_set_controls`. Include each slider's last value as `expected`. A mismatch rejects the whole batch. Re-read and reconsider the edit instead of overwriting a human correction.
 - Repeat the same capture. Check the requested change in all views and check what should have stayed fixed. Use `humanoit_measurements` for physical dimensions. Stop when the goal is met or the next change needs the user's judgment.
