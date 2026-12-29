@@ -40,7 +40,7 @@ const limit = 4 * 1024 * 1024
 /** @typedef {Readonly<{rotations: Readonly<ArrayLike<number>>}>} Rest */
 /** @typedef {Readonly<{q: readonly Readonly<Quaternion>[], root: Readonly<Vector3>}>} Sample */
 /** @typedef {Readonly<{offset: number, right: Readonly<Quaternion>, left: Readonly<Quaternion>, index: number}>} Track */
-/** @typedef {Readonly<ArrayLike<number> & Pick<Float64Array, 'fill'>>} Channels */
+/** @typedef {Readonly<ArrayLike<number> & {fill(value: number, start?: number, end?: number): unknown}>} Channels */
 
 /**
  * @param {boolean} ok

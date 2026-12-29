@@ -55,6 +55,14 @@ test('SOMA bind correction, metric root, interpolation, seek and reset',()=>{
   }
   assert.ok(at(1).every(value => Math.abs(value) < 1e-10))
   assert.deepEqual(at(0.5), mid)
+  // take.js writes a captured frame into a view of the shared Float32 motion buffer.
+  const captured = new Float32Array(mid.length + 2).fill(7),
+    slot = captured.subarray(1, -1)
+  slot.fill(0)
+  pose(0.5, slot)
+  assert.deepEqual(slot, Float32Array.from(mid))
+  assert.equal(captured.at(0), 7)
+  assert.equal(captured.at(-1), 7)
   assert.deepEqual(at(-1), at(0))
   assert.deepEqual(at(2), at(1))
   assert.throws(() => clip.bind({...body, jointNames: ['root', 'pelvis']}, rest), /lowerarm_l/u)
