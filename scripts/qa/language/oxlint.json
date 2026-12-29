@@ -325,6 +325,13 @@
       }
     },
     {
+      "files": ["tests/platform/rig-arm.test.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
+        "node/no-top-level-await": "off"
+      }
+    },
+    {
       "files": ["tests/platform/capture-switch.test.mjs"],
       "rules": {
         "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:module", "node:test"]}],
