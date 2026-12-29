@@ -1,22 +1,45 @@
-import {Mesh,InstancedMesh} from 'three/webgpu'
+import {Mesh, InstancedMesh} from 'three/webgpu'
 
-/** Bound the optional second BVH using visible geometry, including repeated instances.
- * @param {import('three/webgpu').Object3D} root
+/**
+ * Mesh geometry follows the Three.js BufferGeometry contract. Traversal also
+ * visits non-mesh objects, which do not contribute to the BVH budget.
+ * @param {unknown} object
+ * @returns {object is Mesh}
  */
-export function fitsLiveBudget(root){
-  let meshes=0,triangles=0
-  root.traverseVisible(o=>{
-    if(!(o instanceof Mesh))return
-    const count=o.geometry.index?.count??o.geometry.attributes.position?.count
-    const copies=o instanceof InstancedMesh?o.count:1
-    if(!Number.isSafeInteger(count)||count<=0||count%3||!Number.isSafeInteger(copies)||copies<0){
-      triangles=Infinity
+function isMesh(object) {
+  return object instanceof Mesh
+}
+
+/**
+ * Bound the optional second BVH using visible geometry, including repeated instances.
+ * @param {Readonly<{traverseVisible: (visitor: (object: unknown) => void) => void}>} root
+ */
+function fitsLiveBudget(root) {
+  let meshes = 0
+  let triangles = 0
+  root.traverseVisible(object => {
+    if (!isMesh(object)) {
       return
     }
-    meshes++
-    triangles+=count/3*copies
+    /** @type {Readonly<Partial<import('three/webgpu').BufferGeometry['attributes']>>} */
+    const attributes = object.geometry.attributes
+    const count = object.geometry.index?.count ?? attributes.position?.count
+    const copies = object instanceof InstancedMesh ? object.count : 1
+    if (
+      typeof count !== 'number' ||
+      !Number.isSafeInteger(count) ||
+      count <= 0 ||
+      count % 3 !== 0 ||
+      !Number.isSafeInteger(copies) ||
+      copies < 0
+    ) {
+      triangles = Infinity
+      return
+    }
+    meshes += 1
+    triangles += (count / 3) * copies
   })
-  return meshes>0&&meshes<=256&&triangles>0&&triangles<=500000
+  return meshes > 0 && meshes <= 256 && triangles > 0 && triangles <= 500000
 }
 
 /**
@@ -24,13 +47,13 @@ export function fitsLiveBudget(root){
  * @param {number} px
  * @param {boolean} building
  */
-export function liveControlState(allowed,px,building){
+function liveControlState(allowed, px, building) {
   return {hidden:!allowed,disabled:!allowed||building||px!==512,hint:!!allowed&&px!==512}
 }
 
 // The scene is immutable. Closing or replacing it invalidates even a still-pending build.
 /** @typedef {Pick<import('./live/adapter.js').LiveEffect,'ssr'|'hybrid'|'render'|'dispose'>} Effect */
-export function reflectionSession(){
+function reflectionSession() {
   /** @type {Effect|null} */
   let effect=null
   let version=0,closed=false,remaining=0
@@ -74,3 +97,5 @@ export function reflectionSession(){
     close(){closed=true;stop()}
   }
 }
+
+export {fitsLiveBudget, liveControlState, reflectionSession}

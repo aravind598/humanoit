@@ -36,8 +36,18 @@ test('live budget excludes empty, dense, instanced and fragmented scenes',()=>{
   assert.equal(fitsLiveBudget(new Mesh(new BufferGeometry())),false)
   assert.equal(fitsLiveBudget(root(1,4)),false)
   assert.ok(fitsLiveBudget(root(1,1500,1000)))
-  for(const scene of [root(0,3),root(1,1500,1001),root(1,1503,1000),root(257,3)])
+  const fractional = new BufferGeometry()
+  fractional.setAttribute('position', new BufferAttribute(new Float32Array(10), 3))
+  for (const scene of [
+    root(0, 3),
+    root(1, 1500, 1001),
+    root(1, 1503, 1000),
+    root(257, 3),
+    root(1, 3, 0),
+    new Mesh(fractional)
+  ]) {
     assert.equal(fitsLiveBudget(scene),false)
+  }
 })
 
 function mock(log){
