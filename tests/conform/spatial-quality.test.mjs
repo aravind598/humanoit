@@ -64,7 +64,7 @@ const bounds = {
       )
     }
   },
-  /** @type {(mesh: Readonly<{world: readonly number[], index?: readonly number[] | null}>) => {index?: readonly number[] | null, world: Float64Array}} */
+  /** @type {(mesh: Readonly<{world: readonly number[], index?: readonly number[] | null | undefined}>) => {index?: readonly number[] | null | undefined, world: Float64Array}} */
   solid = mesh => ({index: mesh.index, world: new Float64Array(mesh.world)}),
   tetrahedron = solid(fixture.tetrahedron),
   /** @type {(names: readonly string[]) => {index: number[], world: Float64Array}} - Unwelded union of parts. */

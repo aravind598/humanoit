@@ -2,6 +2,7 @@ import {diagnosticResult} from './diagnostic-schema.js'
 import {diagnose} from './diagnostics.js'
 import {Box3,Triangle,Vector3} from 'three'
 import {z as schema} from 'zod'
+import {referencedOffsets} from './vertex-use.js'
 
 /** @typedef {Readonly<{index?: ArrayLike<number> | null | undefined, world: ArrayLike<number>}>} Surface */
 
@@ -83,7 +84,7 @@ export function inspectSurface({local,world,index,bind,reference='rest-world to 
   const point=query.point&&new Vector3(...query.point)
   const window=query.region&&new Box3(...query.region.map(v=>new Vector3(...v)))
   let invalidVertices=0,peak=0,sum=0,samples=0,inside=0
-  for(let i=0;i<world.length;i+=3){
+  for (const i of referencedOffsets(FaceDefects.numbers.nullish().parse(index), count)) {
     a.fromArray(local,i)
     b.fromArray(world,i)
     if(!finite(a)||!finite(b)){invalidVertices++;continue}

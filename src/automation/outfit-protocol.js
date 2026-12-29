@@ -133,11 +133,30 @@ export const commands={
     }),
     readOnly: true
   },
+  humanoit_resolve_layer_components: {
+    description:
+      'Link a worn projectProp or projectGarment ID and current outfit version to its live mesh component IDs for humanoit_inspect_geometry and humanoit_audit_character. Requires control. Stop motion and show the worn layer first. Hidden or not-yet-fitted layers are unavailable. Re-resolve after edits or changes to the scene; neither a path nor layout is a persistent layer identity. No names, files or selection changes.',
+    inputSchema: z.strictObject({id, version}),
+    outputSchema: z.strictObject({
+      components: z.array(z.string().min(1).max(256)).max(256),
+      id,
+      unavailable: z.string().max(180).optional(),
+      version
+    }),
+    readOnly: true
+  },
   humanoit_restore_layer: {
     description:
       'Put back the layer that the last humanoit_import_garment replace swapped out. Pass its ID and the version returned by that replacement. Works once, only before any other outfit change and while editor control is kept. Requires control. Undoable.',
     inputSchema: z.strictObject({id, version}),
     outputSchema: outfit
+  },
+  humanoit_attach_decoration:{
+    description:'Attach a worn projectProp to one triangle of a worn projectGarment so it follows the cloth rigidly, or remove that link. Pass its ID, the current outfit version and either face or detach:true. In face, owner is the garment ID, part and triangle are zero-based in its authored geometry, and sites are that triangle\'s three part-local vertex indices in order. Place the object first: attaching keeps its current position. Stop motion and show both layers. Attaching is one editor Undo step that humanoit_undo_edit cannot take back. Detaching can be taken back with it. A new link reports fitStatus Attachment unavailable until its source check finishes; read humanoit_list_outfit again. Requires control.',
+    inputSchema:z.strictObject({version,id,face:z.strictObject({owner:id,region,
+      part:z.int().min(0).max(23),triangle:z.int().min(0).max(79999),
+      sites:z.array(z.int().min(0).max(39999)).length(3)}).optional(),detach:z.literal(true).optional()}),
+    outputSchema:outfit
   },
   humanoit_remove_garment:{
     description:'Remove one authorized worn layer from the current project by instance id. Does not delete library items. Undoable. Requires control.',

@@ -12,7 +12,7 @@ import {z} from 'zod'
  * @typedef {import('../conform/character-quality.js').Summary['component']} Component
  * @typedef {Extract<Component, {codes: readonly Code[]}>} Measured
  * @typedef {Readonly<{clear: readonly Code[], open: readonly Code[]}>} Run
- * @typedef {Readonly<{id: string, revision?: string, runs: readonly Run[], scope?: Measured['scope'], source: Measured['source'], version: number}>} History
+ * @typedef {Readonly<{id: string, revision?: string | undefined, runs: readonly Run[], scope?: Measured['scope'], source: Measured['source'], version: number}>} History
  * @typedef {Readonly<Record<'added' | 'cleared' | 'firstMeasured' | 'returned', readonly Code[]>>} Changes
  * @typedef {Readonly<{history: History, status: 'first'}> | Readonly<{changes: Changes, history: History, status: 'compared'}> | Readonly<{reason: string, status: 'notComparable'}> | Readonly<{status: 'malformedHistory'}>} Result
  */
@@ -163,9 +163,9 @@ class Comparison {
 }
 
 /**
- * @typedef {Readonly<{against?: string, expectedLayout?: string, id: string, limits?: Readonly<Record<string, unknown>>, zone?: string}>} AuditRequest
- * @typedef {Readonly<{edge?: number | null, found: Readonly<{attachmentDistance?: unknown, bounds?: unknown, layout?: string}>, id: string, report: unknown}>} AuditRead
- * @typedef {Readonly<{history?: unknown, sameComponent?: boolean}>} Earlier
+ * @typedef {Readonly<{against?: string | undefined, expectedLayout?: string | undefined, id: string, limits?: Readonly<Record<string, unknown>> | undefined, zone?: string | undefined}>} AuditRequest
+ * @typedef {Readonly<{edge?: number | null | undefined, found: Readonly<{attachmentDistance?: unknown, bounds?: unknown, layout?: string | undefined}>, id: string, report: unknown}>} AuditRead
+ * @typedef {Readonly<{history?: unknown, sameComponent?: boolean | undefined}>} Earlier
  * @typedef {Readonly<{playing: boolean, time: number, id: string}>} Motion
  * @typedef {Readonly<{guard: () => unknown, signal: unknown, gpuMoved: (id: string) => boolean, why: (now: Motion, last: Motion) => string}>} Caller
  * @typedef {Readonly<{components: readonly Readonly<Record<string, unknown>>[], findings: unknown, omitted: number}>} Frame

@@ -13,7 +13,7 @@ import {tmpdir} from 'node:os'
 import {z} from 'zod'
 
 const motionSuite = 'photo-studio/motion-budget.test.mjs'
-const {candidates, exportsFixture, inherited, inspection, nodeFixture} = modules
+const {candidates, inherited, inspection, nodeFixture} = modules
 function fixtureDirectory(context: test.TestContext, prefix: string): string {
   const directory = mkdtempSync(path.join(tmpdir(), prefix))
   context.after(() => {
@@ -101,7 +101,10 @@ await test('CLI requires a clean independent base and checks staged paths with s
   git('-C', base, 'add', '.gitignore')
   const identity = ['-c', 'user.email=test@example.invalid', '-c', 'user.name=Fixture']
   writeFileSync(path.join(base, 'legacy.js'), 'export const kept = 1\n')
-  git('-C', base, 'add', 'legacy.js')
+  mkdirSync(path.join(base, 'src/conform'), {recursive: true})
+  writeFileSync(path.join(base, 'src/conform/old.js'), 'export const kept = 1\n')
+  writeFileSync(path.join(base, 'legacy.tsx'), 'export const kept = 1\n')
+  git('-C', base, 'add', 'legacy.js', 'legacy.tsx', 'src/conform/old.js')
   git('-C', base, ...identity, '-c', 'commit.gpgSign=false', 'commit', '-m', 'Upstream')
   const upstream = childProcess.execFileSync('git', ['-C', base, 'rev-parse', 'HEAD'], {encoding: 'utf8'})
   mkdirSync(path.join(base, 'scripts/qa/language'), {recursive: true})
@@ -146,6 +149,37 @@ await test('CLI requires a clean independent base and checks staged paths with s
     git('-C', candidate, 'rm', '--quiet', '--force', '--', 'own.js')
     git('-C', candidate, 'checkout', '--quiet', 'HEAD', '--', 'legacy.js')
   })
+  await context.test('calculation folders reject UI code in fork files', () => {
+    const source = "import {panel} from '../app/panel.js'\nexport const size = [panel, window.innerWidth]\n"
+    const own = stage('src/conform/own.js', source)
+    assert.match(own.stderr, /^src\/conform\/own\.js:1 oxlint\/eslint\(no-restricted-imports\) /mu)
+    assert.match(own.stderr, /^src\/conform\/own\.js:2 oxlint\/eslint\(no-restricted-globals\) /mu)
+    git('-C', candidate, 'rm', '--quiet', '--force', '--', 'src/conform/own.js')
+    const old = stage('src/conform/old.js', 'export const kept = 1\nexport const width = window.innerWidth\n')
+    assert.match(old.stderr, /^style: src\/conform\/old\.js:2 oxlint\/eslint\(no-restricted-globals\) /mu)
+    git('-C', candidate, 'checkout', '--quiet', 'HEAD', '--', 'src/conform/old.js')
+  })
+  await context.test('exact optional types block in fork files only', () => {
+    const source = [
+      '/** @param {{a?: string}} value */',
+      'export const take = value => value',
+      'export const sent = take({a: undefined})\n'
+    ].join('\n')
+    const kept = stage('legacy.js', `export const kept = 1\n${source}`)
+    assert.match(kept.stderr, /^style: legacy\.js:4 TS2379 /mu)
+    assert.match(stage('own.js', source).stderr, /^own\.js:3 TS2379 /mu)
+    // An ordinary mismatch still blocks when the setting renames its error.
+    const mixed = [
+      '/** @param {{a?: string, b: string}} value */',
+      'export const take = value => value',
+      '/** @type {{a: undefined, b: number}} */',
+      'const wrong = {a: undefined, b: 1}',
+      'export const sent = take(wrong)\n'
+    ].join('\n')
+    assert.match(stage('legacy.js', `export const kept = 1\n${mixed}`).stderr, /^legacy\.js:6 TS2379 /mu)
+    git('-C', candidate, 'rm', '--quiet', '--force', '--', 'own.js')
+    git('-C', candidate, 'checkout', '--quiet', 'HEAD', '--', 'legacy.js')
+  })
   await context.test('long functions block in fork files but not in fork tests', () => {
     const long = `export function sum() {\n  let total = 0\n${'  total += 1\n'.repeat(60)}  return total\n}\n`
     const rule = 'oxlint\\/eslint\\(max-lines-per-function\\) '
@@ -179,6 +213,39 @@ await test('CLI requires a clean independent base and checks staged paths with s
     assert.match(panel.stderr, /^panel\.jsx:4 oxlint\/react-hooks\(rules-of-hooks\) /mu)
     assert.doesNotMatch(panel.stderr, / oxlint\/react\(/u)
     git('-C', candidate, 'rm', '--quiet', '--force', '--', 'panel.jsx')
+  })
+  await context.test('both hook rules also block in upstream TSX', () => {
+    const source = [
+      'export const kept = 1',
+      "import {useEffect, useState} from 'react'",
+      'export function Panel({open}) {',
+      '  if (open) {',
+      '    useState(0)',
+      '  }',
+      '  useEffect(() => open(), [])',
+      '}\n'
+    ].join('\n')
+    const panel = stage('legacy.tsx', source)
+    assert.match(panel.stderr, /^legacy\.tsx:5 oxlint\/react-hooks\(rules-of-hooks\) /mu)
+    assert.match(panel.stderr, /^legacy\.tsx:7 oxlint\/react-hooks\(exhaustive-deps\) /mu)
+    git('-C', candidate, 'checkout', '--quiet', 'HEAD', '--', 'legacy.tsx')
+  })
+  await context.test('depth and default order block in fork files and only report upstream', () => {
+    const source = [
+      'export const kept = 1',
+      'export function pick(first = 1, second) {',
+      `  ${'if (second) {\n'.repeat(5)}return first`,
+      `${'}\n'.repeat(5)}  return 0`,
+      '}\n'
+    ].join('\n')
+    const own = stage('deep.js', source)
+    const kept = stage('legacy.js', source)
+    for (const rule of ['default-param-last', 'max-depth']) {
+      assert.match(own.stderr, new RegExp(`^deep\\.js:\\d+ oxlint\\/eslint\\(${rule}\\) `, 'mu'))
+      assert.match(kept.stderr, new RegExp(`^style: legacy\\.js:\\d+ oxlint\\/eslint\\(${rule}\\) `, 'mu'))
+    }
+    git('-C', candidate, 'rm', '--quiet', '--force', '--', 'deep.js')
+    git('-C', candidate, 'checkout', '--quiet', 'HEAD', '--', 'legacy.js')
   })
   await context.test('shadowed names and nested ternaries only report', () => {
     const source = 'const a = 1\nexport const pick = a => (a ? (a > 1 ? 2 : 3) : 4)\nexport {a}\n'
@@ -354,15 +421,6 @@ function lintScope(ctx: test.TestContext, files: readonly string[], text: string
   return results
 }
 
-await test('only the exact helper path permits named exports and still checks promises', context => {
-  const files = exportsFixture.paths.flatMap(file => [file, `nested/${file}`, file.replace('.', '-copy.')])
-  for (const [file, codes] of lintScope(context, files, exportsFixture.source)) {
-    assert.equal(codes.has('import(no-named-export)'), !exportsFixture.paths.includes(file))
-    assert.equal(codes.has('import(prefer-default-export)'), !exportsFixture.single.includes(file))
-    assert.ok(codes.has('typescript(no-unsafe-call)'))
-  }
-})
-
 await test('review staging preserves existing configs even after a partial setup failure', context => {
   const root = fixtureDirectory(context, 'preserve-')
   const policy = path.join(root, '.humanoit-review.json')
@@ -398,7 +456,7 @@ function verifyPhoto(root: string, suite: string): void {
   assert.ok(unsafeCalls[0].labels[0])
   assert.equal(unsafeCalls[0].labels[0].span.line, deliberateUnsafeCall)
   const codes = new Set(node.map(({code}: {readonly code: string}) => code))
-  assert.ok(!codes.has('oxc(no-async-await)') && !codes.has('node(no-top-level-await)'))
+  assert.ok(!codes.has('node(no-top-level-await)'))
 }
 
 await test('Photo Studio resolves Node tests without leaking globals or masking unsafe calls', context => {
@@ -408,7 +466,7 @@ await test('Photo Studio resolves Node tests without leaking globals or masking 
 
 await test('the Photo Studio callback bridge policy stops at the browser host', context => {
   const host = 'src/app/photo-studio.js'
-  const local = ['promise(avoid-new)', 'import(exports-last)', 'import(no-named-export)', 'eslint(no-undef)']
+  const local = ['import(exports-last)', 'eslint(no-undef)']
   for (const [file, codes] of lintScope(context, [host, 'src/app/other.js'], modules.callback)) {
     for (const code of local) {
       assert.equal(codes.has(code), file !== host, code)
@@ -416,49 +474,23 @@ await test('the Photo Studio callback bridge policy stops at the browser host', 
   }
 })
 
-const panel = 'src/app/sequence-panel.js'
-const fitCli = 'scripts/qa/creator-fit.mjs'
-await test('panel, CLI and normal export rules stay local and retain type checks', context => {
-  const {helper, paths} = modules.normalExport
-  const files = [panel, `nested/${panel}`, fitCli, `nested/${fitCli}`, ...paths]
-  for (const [file, codes] of lintScope(context, files, modules.sequence)) {
-    const local = ['import(no-named-export)', 'import(group-exports)', 'eslint(one-var)', 'unicorn(no-null)']
-    for (const code of local) {
-      assert.equal(codes.has(code), file !== panel, code)
-    }
-    assert.equal(codes.has('node(no-top-level-await)'), file !== fitCli)
-    assert.equal(codes.has('import(no-default-export)'), file !== helper, file)
-    assert.ok(codes.has('typescript(no-unsafe-call)'))
-  }
-})
-
-await test('part checks allow simple choices and keep numeric bounds and nested choices strict', context => {
-  const viewer = 'scripts/fit/part-review.ts'
-  const source = 'scripts/fit/part-source.ts'
-  const cli = 'scripts/fit/rigid-parts.mts'
-  const files = [viewer, source, cli, `nested/${viewer}`]
-  for (const [literal, host] of Object.entries({0: viewer, 1: cli})) {
-    const sample = `const pick = (a: string[]) => a.length === ${literal} ? "" : a[${literal}]; Promise.resolve()`
-    for (const [file, codes] of lintScope(context, files, sample)) {
-      assert.equal(codes.has('eslint(no-magic-numbers)'), file !== source && file !== host, file)
-      assert.equal(codes.has('eslint(no-ternary)'), file !== source && file !== viewer, file)
-    }
-  }
-  const unsafe = 'const size = a ? b ? 4096 : c : d; if (size > 4096) JSON.parse("{}").x(); Promise.resolve()'
-  for (const codes of lintScope(context, files, unsafe).values()) {
-    assert.ok(codes.has('eslint(no-magic-numbers)'))
-    assert.ok(codes.has('eslint(no-nested-ternary)'))
-    assert.ok(codes.has('typescript(no-unsafe-call)'))
-  }
-})
 await test('Node imports, host syntax and types are limited to exact paths', context => {
-  for (const fixture of [nodeFixture, modules.previewHost, modules.geometryExports, modules.mapBaker]) {
+  for (const fixture of [nodeFixture, modules.previewHost, modules.mapBaker, modules.mcpPreloads]) {
     const expected = new Map(Object.entries(fixture.expected))
     const files = [...expected.keys()].flatMap(file => [file, `nested/${file}`])
     const [root, findings] = lintSample(context, files, fixture.source)
     for (const file of files) {
       const actual = new Set<number>()
-      for (const issue of findings.get(path.join(root, file)) ?? []) {
+      const issues = findings.get(path.join(root, file)) ?? []
+      if (fixture === modules.mcpPreloads) {
+        // A sibling outside the type project can also flag the same line as an unsafe call.
+        assert.equal(
+          issues.some(({code}: {readonly code: string}) => code === 'node(no-sync)'),
+          file !== 'tests/platform/mcp-lifecycle-hook.mjs',
+          file
+        )
+      }
+      for (const issue of issues) {
         if (fixture.rules.includes(issue.code) && issue.labels[0]) {
           actual.add(issue.labels[0].span.line)
         }
@@ -466,6 +498,115 @@ await test('Node imports, host syntax and types are limited to exact paths', con
       assert.deepEqual(actual, new Set(expected.get(file) ?? fixture.nested), file)
     }
   }
+})
+
+// Findings in the candidate when the base holds only `before`.
+async function compare(
+  context: test.TestContext,
+  before: Readonly<Record<string, string>>,
+  after: Readonly<Record<string, string>>
+): Promise<string[]> {
+  const base = fixtureDirectory(context, 'compare-base-')
+  const root = fixtureDirectory(context, 'compare-root-')
+  for (const [directory, files] of Object.entries({[base]: before, [root]: after})) {
+    for (const [file, contents] of Object.entries(files)) {
+      writeFileSync(path.join(directory, file), contents)
+    }
+  }
+  childProcess.execFileSync('git', ['init', '--quiet'], {cwd: base})
+  childProcess.execFileSync('git', ['add', '--force', '--', ...Object.keys(before)], {cwd: base})
+  const issues = await check(base, root, Object.keys(after))
+  return issues.map(issue => `${issue.file}:${String(issue.line)} ${issue.rule}`)
+}
+
+await test('literal members printed in another order stay old, but a new member does not', async context => {
+  const table = (keys: string): string =>
+    [
+      '/**\n * @template {string} K\n * @param {K[]} keys\n * @returns {{[P in K]: P}}\n */',
+      'const make = keys => Object.fromEntries(keys.map(key => [key, key]))',
+      `const table = make(${keys})`,
+      '/** @param {string} name */\nexport const read = name => table[name]\n'
+    ].join('\n')
+  const before = {'table.js': table("['x', 'y']")}
+  // Checking this file first makes TypeScript create "y" before "x".
+  const earlier = "export const first = /** @type {'y'} */ ('y')\n"
+  const reordered = await compare(context, before, {'first.js': earlier, ...before})
+  assert.ok(!reordered.includes('table.js:9 TS7053'))
+  const changed = await compare(context, before, {'table.js': table("['x', 'z']")})
+  assert.ok(changed.includes('table.js:9 TS7053'))
+})
+
+await test('a shortened type printed differently stays old, but a new finding does not', async context => {
+  const rule = 'oxlint/typescript(restrict-plus-operands)'
+  const members = Array.from({length: 12}, (_, index) => `{member${String(index)}: string}`)
+  const declare = (types: readonly string[]): string => `export declare const shape: ${types.join(' | ')}\n`
+  const use = "import {shape} from './shape.ts'\nexport const joined = shape + 'x'\n"
+  const findings = async (from: string, to: string, source = use): Promise<string[]> => {
+    const before = {'shape.ts': from, 'use.ts': use}
+    const issues = await compare(context, before, {'shape.ts': to, 'use.ts': source})
+    return issues.filter(issue => issue.endsWith(rule))
+  }
+  // Reversing the declaration changes which members Oxlint prints, as a different run can.
+  const [first, second] = [declare(members), declare(members.toReversed())]
+  assert.deepEqual(await findings(first, second), [])
+  assert.deepEqual(await findings(first, second, `${use}export const again = shape + 'x'\n`), [
+    `use.ts:3 ${rule}`
+  ])
+  assert.deepEqual(await findings(declare(['string']), first), [`use.ts:2 ${rule}`])
+})
+
+await test('only the shortened type is ignored in an unquoted Oxlint message', async context => {
+  const members = Array.from({length: 12}, (_, index) => `{member${String(index)}: string}`)
+  const use = "import {take, value} from './shape.ts'\ntake(value)\n"
+  const shape = (types: readonly string[], value: string): Record<string, string> => ({
+    'shape.ts': `export declare function take(value: ${types.join(' | ')}): void\nexport declare const value: ${value}\n`,
+    'use.ts': use
+  })
+  const findings = async (after: Readonly<Record<string, string>>): Promise<string[]> => {
+    const issues = await compare(context, shape(members, 'any'), after)
+    return issues.filter(issue => issue.endsWith('oxlint/typescript(no-unsafe-argument)'))
+  }
+  assert.deepEqual(await findings(shape(members.toReversed(), 'any')), [])
+  // An unresolved type changes "type any" to "type error typed", outside the shortened text.
+  assert.deepEqual(await findings(shape(members, 'Missing')), [
+    'use.ts:2 oxlint/typescript(no-unsafe-argument)'
+  ])
+})
+
+await test('a shortened finding stays old when moved, but not at another line or column', async context => {
+  const members = Array.from({length: 12}, (_, index) => `{someRatherLongMemberName${String(index)}: string}`)
+  const long = members.join(' | ')
+  const lines = (first: string, second: string): string =>
+    [
+      `/** @param {${first}} v */`,
+      'export function f(v) {',
+      "  return v + 'x'",
+      '}',
+      `/** @param {${second}} v */`,
+      'export function g(v) {',
+      "  return v + 'x'",
+      '}\n'
+    ].join('\n')
+  const columns = (first: string, second: string): string =>
+    [
+      '/**',
+      ` * @param {${first}} a`,
+      ` * @param {${second}} b`,
+      ' */',
+      "export const h = (a, b) => [a + 'x', b + 'y']\n"
+    ].join('\n')
+  const findings = async (before: string, after: string): Promise<string[]> => {
+    const issues = await compare(context, {'use.js': before}, {'use.js': after})
+    return issues.filter(issue => issue.endsWith('oxlint/typescript(restrict-plus-operands)'))
+  }
+  const before = lines(long, 'string')
+  assert.deepEqual(await findings(before, `// moved\n\n${before}`), [])
+  assert.deepEqual(await findings(before, lines('string', long)), [
+    'use.js:7 oxlint/typescript(restrict-plus-operands)'
+  ])
+  assert.deepEqual(await findings(columns(long, 'string'), columns('string', long)), [
+    'use.js:5 oxlint/typescript(restrict-plus-operands)'
+  ])
 })
 
 const {header, branch, tail} = inspection

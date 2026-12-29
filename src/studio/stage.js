@@ -17,6 +17,7 @@ import {createWire} from './wire.js'
 import {fitGate,readOptics} from './optics.js'
 import {graphicsRecovery} from './graphics-recovery.js'
 import {qualityPipeline} from './quality-pipeline.js'
+import {leanSkin} from './lean-skin.ts'
 
 // OrbitControls can move the target without emitting change until it has
 // travelled 1 mm. At eye distance that's several pixels in an on-demand view.
@@ -112,6 +113,7 @@ export async function createStage(host,body,{panOnDrag=false,safeGraphics=false,
   }
   const light=makeLight(scene),floor=createFloor(renderer,scene,{key:light.key})
   const figure=await createFigure(body),wire=createWire(body,figure.mesh)
+  leanSkin(figure,{renderer,scene,camera:()=>camera})
   figure.surface.material.addEventListener('bodytexture',()=>render())
   const seat=studioSeat(body)
   scene.add(figure.group,wire.lines,seat.group)
@@ -371,6 +373,7 @@ export async function createStage(host,body,{panOnDrag=false,safeGraphics=false,
     const ticket=sequence
     const other=await createFigure(body)
     if(ticket!==sequence){other.dispose();return}
+    leanSkin(other)
     other.surface.material.addEventListener('bodytexture',()=>render())
     other.surface.keyDisk.update(keyDiskScale(light.activeKey,appearance?.keyDiameter),light.activeKey)
     const shadow=createFloor(renderer,scene)

@@ -8,6 +8,7 @@ import {chunks,compactGlb,writeGlb} from '../../src/rig/sparse.js'
 import {inspectGLB} from '../../scripts/inspect-glb.mjs'
 
 function fixture(broken = false, external = false, node = {}) {
+  /** @type {Record<string, unknown> & Record<'accessors' | 'bufferViews' | 'nodes', object[]>} */
   const doc={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0,1,2]}],
     nodes:[{mesh:0,skin:0},{name:'Lift',translation:[0,1,0]},{mesh:1,translation:[2,0,0]}],
     skins:[{joints:[1]}],materials:[{name:'Blue',pbrMetallicRoughness:{baseColorFactor:[0,0,1,1]}}],

@@ -14,10 +14,11 @@ import tseslint from 'typescript-eslint'
 // Comments that would hide a lint or formatting finding.
 const suppression = /(?:\/\/|\/\*)\s*(?:(?:es|ox)lint-disable|(?:prettier|oxfmt)-ignore)/gu
 
-/** A diagnostic on a one-based line in a repository-relative file. */
+/** A diagnostic on a one-based line in a repository-relative file. Only Oxlint sets a column. */
 interface Finding {
   readonly file: string
   readonly line: number
+  readonly column?: number
   readonly rule: string
   readonly message: string
   readonly source: string
@@ -27,13 +28,14 @@ function git(worktreePath: string, ...args: readonly string[]): string {
   return execFileSync('git', ['-C', worktreePath, ...args], {encoding: 'utf8'})
 }
 
-function createTypeProgram(root: string, files: readonly string[]): ts.Program {
+function createTypeProgram(root: string, files: readonly string[], exact = true): ts.Program {
   const program = ts.createProgram(
     files.map(file => path.resolve(root, file)),
     {
       allowImportingTsExtensions: true,
       allowJs: true,
       checkJs: true,
+      exactOptionalPropertyTypes: exact,
       jsx: ts.JsxEmit.ReactJSX,
       module: ts.ModuleKind.ESNext,
       moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -44,6 +46,8 @@ function createTypeProgram(root: string, files: readonly string[]): ts.Program {
       noImplicitOverride: true,
       noImplicitReturns: true,
       noUncheckedIndexedAccess: true,
+      // Print union and literal members in one order whichever files are in the program.
+      stableTypeOrdering: true,
       strict: true,
       target: ts.ScriptTarget.ES2023,
       typeRoots: [path.resolve(import.meta.dirname, 'node_modules/@types')],
@@ -108,7 +112,7 @@ function createTypedLinter(root: string, program: ts.Program): ESLint {
   })
 }
 
-type Reporter = (line: number, rule: string, message: string) => void
+type Reporter = (line: number, rule: string, message: string, column?: number) => void
 
 function reportTypes(program: ts.Program, source: ts.SourceFile, report: Reporter): void {
   for (const issue of [
@@ -162,10 +166,10 @@ async function inspect(root: string, files: readonly string[]): Promise<Finding[
       throw new Error(`Missing input ${file}`)
     }
     const lines = source.text.split(/\r?\n/u)
-    const report: Reporter = (line, rule, text) => {
+    const report: Reporter = (line, rule, text, column = 0) => {
       // Match diagnostics across checkouts with different absolute paths.
       const message = text.replaceAll(rootPrefix, '<root>')
-      findings.push({file, line, message, rule, source: lines[line - 1] ?? ''})
+      findings.push({column, file, line, message, rule, source: lines[line - 1] ?? ''})
     }
     // Oxlint honours inline directives, so a new one would otherwise hide its finding.
     // The whole text is searched because a directive can start on a later line of its comment.
@@ -174,8 +178,8 @@ async function inspect(root: string, files: readonly string[]): Promise<Finding[
       report(line + 1, 'lint-suppression', 'Remove the lint suppression comment')
     }
     for (const issue of diagnostics.get(absolute) ?? []) {
-      const [label = {span: {line: 1}}] = issue.labels
-      report(label.span.line, `oxlint/${issue.code}`, issue.message)
+      const [label = {span: {column: 0, line: 1}}] = issue.labels
+      report(label.span.line, `oxlint/${issue.code}`, issue.message, label.span.column)
     }
     for (const line of await formatting(file, source.text)) {
       report(line, 'oxfmt', 'Check formatting')
@@ -210,6 +214,19 @@ function priorLargerFinding(finding: Finding, baseline: readonly Finding[]): Fin
   return current && prior && Number(current[0]) < Number(size.exec(prior.message)?.[0]) ? prior : finding
 }
 
+// Type-aware Oxlint shortens long types, and the part it keeps differs between equal runs.
+// Matches only that type text: quoted, or ending an unquoted "parameter of type" message.
+const shortened = /(?<=of type '|parameter of type )[^'\n]*(?:\.\.\. \d+ more \.\.\.|\| \.\.\.)[^'\n]*/gu
+const stableText = ({rule, message}: Finding): string =>
+  rule.startsWith('oxlint') ? message.replaceAll(shortened, '') : message
+// Without its type, a shortened message names too little: it must also sit at the same position.
+function fingerprint(finding: Finding, byLine: boolean): string {
+  const {file, line, column, rule, message, source} = finding
+  const text = stableText(finding)
+  const place = text === message ? byLine && line : [line, column]
+  return JSON.stringify([file, place, rule, text, source])
+}
+
 /**
  * Compare tracked JS/TS paths in two installed, trusted checkout roots.
  * Missing inputs, invalid tools or failed diffs throw.
@@ -228,24 +245,25 @@ async function check(
   inspected?: readonly Finding[]
 ): Promise<Finding[]> {
   const byLine = Boolean(inspected)
-  const fingerprint = ({file, line, rule, message, source}: Finding): string =>
-    JSON.stringify([file, byLine && line, rule, message, source])
   const inheritedCounts = new Map<string, number>()
   // Ignored local copies are not part of the baseline, even if their text matches.
   const trackedBasePaths = new Set(git(baseRoot, 'ls-files', '-z').split('\0'))
   const existingPaths = modulePaths.filter(file => trackedBasePaths.has(file))
   const baseline = await inspect(baseRoot, existingPaths)
   for (const finding of baseline) {
-    const identity = fingerprint(finding)
+    const identity = fingerprint(finding, byLine)
     inheritedCounts.set(identity, (inheritedCounts.get(identity) ?? 0) + 1)
   }
 
   const origins = new Map<string, (line: number) => number>()
   const candidateFindings = inspected ?? (await inspect(candidateRoot, modulePaths))
   return candidateFindings.filter(finding => {
-    // This shortcut would compare the candidate's line number, so it cannot run by line.
-    const ordinary = !byLine && !size.test(finding.message)
-    if (!trackedBasePaths.has(finding.file) || (ordinary && !inheritedCounts.has(fingerprint(finding)))) {
+    // This shortcut would compare the candidate's line number, so it cannot run by position.
+    const ordinary = !byLine && !size.test(finding.message) && stableText(finding) === finding.message
+    if (
+      !trackedBasePaths.has(finding.file) ||
+      (ordinary && !inheritedCounts.has(fingerprint(finding, byLine)))
+    ) {
       return true
     }
     let origin = origins.get(finding.file)
@@ -257,9 +275,9 @@ async function check(
       return true
     }
     const original = {...finding, line: origin(finding.line)}
-    let identity = fingerprint(original)
+    let identity = fingerprint(original, byLine)
     if ((inheritedCounts.get(identity) ?? 0) === 0) {
-      identity = fingerprint(priorLargerFinding(original, baseline))
+      identity = fingerprint(priorLargerFinding(original, baseline), byLine)
     }
     const remaining = inheritedCounts.get(identity) ?? 0
     if (remaining === 0) {
@@ -336,6 +354,9 @@ function ownedByFork(root: string, files: readonly string[]): readonly string[] 
   return files.filter(file => !upstream.has(file))
 }
 
+// These two guard the fork's calculation folders. Upstream files there already use the browser.
+const forkOnly = /^oxlint\/eslint\(no-restricted-(?:globals|imports)\)$/u
+
 // The other listed rules block on new lines in fork-owned files: not hit in recent merges, or worth the cost.
 const ownStyleRules = new Set(ownStyle.map(code => `oxlint/${code}`))
 function blocksInFork(rule: string, file: string): boolean {
@@ -346,12 +367,33 @@ function blocksInFork(rule: string, file: string): boolean {
   return rule === 'oxfmt' || (rule.startsWith('oxlint/') && !ownStyleRules.has(rule))
 }
 
+// Upstream files owe only the type errors they would have without exactOptionalPropertyTypes.
+function exactOnly(root: string, files: readonly string[], findings: readonly Finding[]): readonly Finding[] {
+  const typed = findings.filter(finding => finding.rule.startsWith('TS') && files.includes(finding.file))
+  if (typed.length === 0) {
+    return []
+  }
+  const program = createTypeProgram(root, files, false)
+  return typed.filter(({file, line}) => {
+    // By line alone: the setting can change the code of an error that exists without it.
+    const loose: number[] = []
+    const source = program.getSourceFile(path.resolve(root, file))
+    if (source) {
+      reportTypes(program, source, at => {
+        loose.push(at)
+      })
+    }
+    return !loose.includes(line)
+  })
+}
+
 /*
  * An upstream sync also passes the findings that are new against the upstream commit. One counts
  * only when both lists hold it, so untouched upstream lines pass.
  */
 function reportFindings(
   own: readonly string[],
+  relaxed: readonly Finding[],
   moduleCount: number,
   findings: readonly Finding[],
   upstream = findings
@@ -359,9 +401,12 @@ function reportFindings(
   const reported = new Set(upstream)
   const shared = findings.filter(finding => reported.has(finding))
   let blocking = 0
-  for (const {file, line, rule, message} of shared) {
+  for (const finding of shared) {
+    const {file, line, rule, message} = finding
     // Upstream files keep every style rule report-only, so they stay easy to sync.
-    const marker = styleRules.has(rule) && !(own.includes(file) && blocksInFork(rule, file)) ? 'style: ' : ''
+    const style = styleRules.has(rule) && !(own.includes(file) && blocksInFork(rule, file))
+    const upstreamUi = forkOnly.test(rule) && !own.includes(file)
+    const marker = style || upstreamUi || relaxed.includes(finding) ? 'style: ' : ''
     blocking += marker ? 0 : 1
     process.stderr.write(`${marker}${file}:${String(line)} ${rule} ${message}\n`)
   }
@@ -396,7 +441,9 @@ if (import.meta.main) {
     upstreamFindings = await check(upstreamPath, candidateWorktreePath, changedModulePaths, inspected)
   }
   const own = ownedByFork(candidateWorktreePath, changedModulePaths)
-  reportFindings(own, changedModulePaths.length, findings, upstreamFindings)
+  const upstreamModules = changedModulePaths.filter(file => !own.includes(file))
+  const relaxed = exactOnly(candidateWorktreePath, upstreamModules, findings)
+  reportFindings(own, relaxed, changedModulePaths.length, findings, upstreamFindings)
 }
 
 export {changedModules, check}

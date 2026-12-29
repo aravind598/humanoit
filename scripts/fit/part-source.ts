@@ -1,5 +1,6 @@
 import {Matrix4, Vector3} from 'three'
 import {glbScene} from '../../src/conform/geometry.js'
+import {budget} from './part-budget.ts'
 import {inspectGLB} from '../inspect-glb.mjs'
 import {z} from 'zod'
 
@@ -10,7 +11,7 @@ interface StaticPart {
   readonly triangles: Uint32Array
   /** An oversized image exceeds what a packet may hold and must be shrunk first. */
   readonly texture?: Readonly<{bytes: Uint8Array; mime: string; oversized?: true}>
-  /** Raw glTF UV0. With a texture: transformed, and V runs bottom-up as native garment maps sample it. */
+  /** Raw glTF UV0 by default. With a texture or explicit paint-ready export: V runs bottom-up. */
   readonly uv?: Float32Array
   readonly reflected: boolean
   readonly material: Readonly<{
@@ -53,21 +54,6 @@ type Values = (accessorIndex: number, lanes: number, kind?: string) => unknown
 const absent = z.never().optional(),
   address = /^node:(?<node>\d+)\/primitive:(?<primitive>\d+)$/u,
   array = z.array(z.unknown()),
-  // Bytes match the inspector. Vertices and corners (80,000 triangles) match the native project mesh budget.
-  // An indented mask of 80,000 faces fits in maskBytes. The native renderer draws maps up to 512 px per side and
-  // drops data URIs over 1,500,000 characters, which textureBytes of base64 just fits.
-  budget = {
-    bytes: 134_217_728,
-    corners: 240_000,
-    flatness: 1e-12,
-    halfTexel: 0.5,
-    keyLength: 64,
-    maskBytes: 2e6,
-    sourcePixels: 4096,
-    textureBytes: 1_124_982,
-    texturePixels: 512,
-    vertices: 40_000
-  },
   /**
    * @param {unknown} value - Decoded float accessor, checked in place.
    * @returns {Float32Array} The same array, every component finite.
@@ -97,7 +83,7 @@ const absent = z.never().optional(),
   ]),
   coordinates = z.object({count: z.int(), sparse: absent, type: z.literal('VEC2')}).and(coordinateFormat),
   counted = z.object({
-    count: z.int().positive().max(budget.vertices),
+    count: z.int().positive(),
     normalized: z.literal(false).optional(),
     sparse: absent
   }),
@@ -119,7 +105,7 @@ const absent = z.never().optional(),
   index = z.int().nonnegative(),
   indexed = counted.extend({
     componentType: z.literal([codes.byte, codes.short, codes.int]),
-    count: z.int().positive().max(budget.corners),
+    count: z.int().positive(),
     type: z.literal('SCALAR')
   }),
   side = z.int().positive().max(budget.sourcePixels, 'Resize the texture to 4096 px or less per side.'),
@@ -167,8 +153,14 @@ const absent = z.never().optional(),
     index,
     texCoord: index.default(0)
   }),
-  key = z.object({id: z.string().max(budget.keyLength), partId: z.string().regex(/^p[\da-f]{16}-\d+$/u)}),
+  key = z.object({
+    id: z.string().max(budget.keyLength),
+    paintReady: z.boolean().default(false),
+    partId: z.string().regex(/^p[\da-f]{16}-\d+$/u)
+  }),
   lanes = {triangle: 3, uv: 2, xyz: 3},
+  // Both textured and newly paint-ready packets use the same bottom-up V coordinate.
+  nativeUv = (value: number, axis: number): number => (axis === 0 ? value : 1 - value),
   // Elements stay unknown: a per-element schema would report every bad one.
   mask = z.strictObject({faces: array, id: z.string()}),
   material = z.object({
@@ -280,13 +272,22 @@ const absent = z.never().optional(),
    * Apply the texture transform, then turn V bottom-up. A clamped or mirrored axis samples like the native
    * repeat wrap only at least half a texel inside the image as a packet holds it, up to 512 px per side.
    * Smaller mipmaps can still bleed.
-   * @param {unknown} source - Decoded source coordinates.
+   * @param {Readonly<{uv?: unknown; triangles: Readonly<Iterable<number>>}>} surface - Decoded coordinates and addressed corners.
    * @param {Paint} paint - Transform and wrap modes.
    * @param {readonly number[]} size - Image width and height as the inspector read them.
    * @returns {Float32Array} Native map coordinates.
    */
-  placeUvs = (source: unknown, {offset, scale, wrap}: Paint, size: readonly number[]): Float32Array =>
-    checkFinite(
+  placeUvs = (
+    {uv: source, triangles}: Readonly<{uv?: unknown; triangles: Readonly<Iterable<number>>}>,
+    {offset, scale, wrap}: Paint,
+    size: readonly number[]
+  ): Float32Array => {
+    /*
+     * Accessors may be shared by neighboring primitives. Transform and check every coordinate for
+     * finiteness, but only drawn vertices sample this primitive's texture.
+     */
+    const referenced = new Set(triangles)
+    return checkFinite(
       z
         .instanceof(Float32Array)
         .parse(source)
@@ -294,12 +295,17 @@ const absent = z.never().optional(),
           const axis = at % lanes.uv,
             moved = value * Number(scale.at(axis)) + Number(offset.at(axis)),
             margin = budget.halfTexel / Math.min(Number(size.at(axis)), budget.texturePixels)
-          if (wrap[axis] !== codes.repeat && (moved < margin || moved > 1 - margin)) {
+          if (
+            wrap[axis] !== codes.repeat &&
+            referenced.has(Math.floor(at / lanes.uv)) &&
+            (moved < margin || moved > 1 - margin)
+          ) {
             throw new Error('Clamped or mirrored texture coordinates reach the image edge.')
           }
-          return axis === 0 ? moved : 1 - moved
+          return nativeUv(moved, axis)
         })
-    ),
+    )
+  },
   /**
    * Check the addressed instance from its JSON declarations alone, before anything is decoded.
    * @param {unknown} raw - Untrusted GLB JSON.
@@ -325,6 +331,13 @@ const absent = z.never().optional(),
         roughnessFactor: roughness
       } = pbrMetallicRoughness,
       maps = {emissiveTexture, metallicRoughnessTexture, normalTexture, occlusionTexture}
+    // Plain errors, so the preview shows the reason too.
+    if (count > budget.sourceVertices) {
+      throw new Error('More than 800,000 source vertices. Split or simplify the source first.')
+    }
+    if (drawn > budget.sourceTriangles * lanes.triangle) {
+      throw new Error('More than 300,000 source triangles. Split or simplify the source first.')
+    }
     if (binding && typeof uv !== 'number') {
       throw new Error('A textured part needs TEXCOORD_0.')
     }
@@ -396,7 +409,7 @@ const absent = z.never().optional(),
    * Read one inspected primitive as a static surface in world space (metres, Y up).
    * Vertex order, face order and winding stay as in the source, so a reflected consumer must flip winding.
    * @param {unknown} bytes - Operator-supplied binary GLB, never modified.
-   * @param {unknown} input - Native inspection row containing both identifiers.
+   * @param {unknown} input - Native inspection row containing both identifiers, optionally paintReady for an untextured export.
    * @returns {StaticPart} Fresh arrays, UV0 as described on StaticPart and linear material factors.
    */
   readStaticPart = (bytes: unknown, input: unknown): StaticPart => {
@@ -410,6 +423,12 @@ const absent = z.never().optional(),
       throw new Error('Unknown or stale selection. Inspect the original GLB again.')
     }
     const surface = readDecoded(part, {transform: parsed.matrix(part.nodeIndex), values: parsed.values})
+    if (!part.paint && given.paintReady) {
+      if (!surface.uv) {
+        throw new Error('Paint-ready export requires UV0.')
+      }
+      return {...surface, uv: checkFinite(surface.uv.map((value, at) => nativeUv(value, at % lanes.uv)))}
+    }
     if (!part.paint) {
       return surface
     }
@@ -417,7 +436,7 @@ const absent = z.never().optional(),
       oversized =
         Math.max(...size) > budget.texturePixels || part.paint.view.byteLength > budget.textureBytes,
       texture = {...readImage(part.paint, file, parsed.offset), ...(oversized && {oversized})},
-      uv = placeUvs(surface.uv, part.paint, size)
+      uv = placeUvs(surface, part.paint, size)
     return Object.assign(surface, {texture, uv})
   },
   /**

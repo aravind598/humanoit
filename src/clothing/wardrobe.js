@@ -2,6 +2,8 @@
 // to the preview. A missing wardrobe keeps the original Style project intact.
 import {nightDesigns} from './night.js'
 import {checkRigidObject,meshRegions,readProjectGeometry} from './project-geometry.js'
+import {projectObjectFit} from './project-object-fit.ts'
+import {hasSurfaceAttachment,isWardrobeEnvelope,requireUnbound,requireUnlinked,restoreSurfaceLinks} from './surface-attachment.ts'
 import {normalizeDrape} from './drape.js'
 import {createPattern,normalizePattern,validateGathers} from './pattern.js'
 import {isTextile,materialFields,normalizeMaterial,shaderDefaults} from './shader-settings.js'
@@ -38,7 +40,7 @@ const percent=[0,100]
 export const patternPhysicalRanges={weight:[10,1200],warp:percent,weft:percent,shear:percent,bend:percent,damping:percent}
 const ranges={
   physical:{...patternPhysicalRanges,friction:percent,thickness:[.1,15]},
-  fit:{thickness:[.5,4],roundness:percent,bandShadow:percent,clearance:[0,5],ease:[-50,100],length:[25,250],offset:[0,50],stretch:[25,200],height:percent,tilt:[-18,18],scale:[20,220],turn:[-180,180],inclination:[-15,15]},
+  fit:{thickness:[.5,4],roundness:percent,bandShadow:percent,clearance:[0,5],ease:[-50,100],length:[25,250],offset:[0,50],stretch:[25,200],height:percent,tilt:[-18,18],scale:[...projectObjectFit.scale.bounds],turn:[...projectObjectFit.turn.bounds],inclination:[-15,15]},
   contact:{width:[4,80],ratio:[40,150],stiffness:[0,200],depth:[0,15],bulge:percent,grip:percent,recovery:[0,1000]},
   damage:{threshold:[101,500],rate:[.1,50],hold:[damageHold.min,damageHold.max]}
 }
@@ -76,7 +78,7 @@ function region(name,fabric,{color,opacity,fit={},contact={},damage={}}={}){
 function baseRegions(type,design){
   const {fabric,color}=templates[type]
   if(templates[type].geometry){
-    const fit=type==='projectGarment'?{}:type==='projectShoes'?{scale:100,ease:0,length:100}:{scale:100,turn:0}
+    const fit=type==='projectGarment'?{}:type==='projectShoes'?{scale:100,ease:0,length:100}:{scale:projectObjectFit.scale.initial,turn:projectObjectFit.turn.initial}
     const whole=region('Whole',fabric,{fit,color:'#3c3230'})
     const regions={whole}
     for(const id of meshRegions(design)){
@@ -297,6 +299,9 @@ function buildGarment(type,options,maps){
   return item
 }
 export function createGarment(type,options={}){
+  if(hasSurfaceAttachment(options)){
+    throw new Error('Surface attachment imports are not available yet.')
+  }
   if(type==='accessory'&&options.accessory===undefined)options={...options,accessory:blankAccessory()}
   return buildGarment(type,options)
 }
@@ -342,6 +347,7 @@ function indexOf(wardrobe,id){
   return i
 }
 export function removeGarment(wardrobe,id=wardrobe.selected){
+  requireUnlinked(wardrobe,id)
   const i=indexOf(wardrobe,id)
   const [removed]=wardrobe.items.splice(i,1)
   if(id===wardrobe.selected)wardrobe.selected=wardrobe.items[i]?.id??wardrobe.items.at(-1)?.id??null
@@ -354,6 +360,7 @@ export function moveGarment(wardrobe,id,index){
   return item
 }
 export function duplicateGarment(wardrobe,id=wardrobe.selected){
+  requireUnlinked(wardrobe,id)
   const i=indexOf(wardrobe,id)
   const item=structuredClone(wardrobe.items[i])
   item.id=newId()
@@ -361,6 +368,7 @@ export function duplicateGarment(wardrobe,id=wardrobe.selected){
   return insert(wardrobe,item,i)
 }
 export function resetGarment(wardrobe,id=wardrobe.selected){
+  requireUnlinked(wardrobe,id)
   const i=indexOf(wardrobe,id),{type,name,side,digit,visible,accessory,geometry}=wardrobe.items[i]
   return wardrobe.items[i]=createGarment(type,{id,name,side,digit,visible,accessory,geometry})
 }
@@ -381,6 +389,7 @@ export function defaultRegion(item,key=item.region){
 }
 export function resetRegion(item,key=item.region,defaults){
   if(key==='whole'){
+    requireUnbound(item)
     delete item.baseCoverage
     item.regions=defaults??defaultRegions(item)
     syncRegions(item)
@@ -420,6 +429,7 @@ export function editRegion(item,key,group,property,value){
   // Whole-garment surface edits change the requested property, preserving
   // local overrides on other fields and the elastic settings on each edge.
   if(group!=='material'&&!Object.hasOwn(ranges,group))throw Error('Unknown garment setting.')
+  requireUnbound(item,group)
   let targets=affected(item,key,group==='material'||group==='physical')
   if(group==='damage'){
     const keys=damageRegions(item)
@@ -477,7 +487,7 @@ export function packWardrobe(wardrobe){
 }
 export function normalizeWardrobe(input){
   if(input==null)return undefined
-  if(!isRecord(input)||![1,2].includes(input.version)||!Array.isArray(input.items)||input.items.length>maxItems)throw Error('Invalid wardrobe or unsupported wardrobe version.')
+  if(!isWardrobeEnvelope(input,maxItems)){throw new Error('Invalid wardrobe or unsupported wardrobe version.')}
   const {intern}=textureTable()
   if(input.maps!==undefined){
     if(!Array.isArray(input.maps))throw Error('Invalid garment texture table.')
@@ -504,6 +514,7 @@ export function normalizeWardrobe(input){
     }
     result.items.push(garment)
   }
+  restoreSurfaceLinks(input,result.items)
   result.selected=ids.has(input.selected)?input.selected:result.items[0]?.id??null
   return result
 }

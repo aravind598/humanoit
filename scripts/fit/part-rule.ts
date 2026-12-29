@@ -1,5 +1,5 @@
 import {Box3, MathUtils, Triangle, Vector3} from 'three'
-import {findIslands} from './part-islands.ts'
+import {findIslands, weldCorners} from './part-islands.ts'
 import {z} from 'zod'
 
 type Surface = Readonly<{positions: Readonly<ArrayLike<number>>; triangles: readonly number[]}>
@@ -30,14 +30,7 @@ const limits = {area: 1e-14, half: 180, pair: 2, triangle: 3, xyz: 3},
   proposeFaces = ({positions, triangles}: Surface, input: unknown): Proposal => {
     const wanted = rule.parse(input),
       at = (vertex: number): Vector3 => new Vector3().fromArray(positions, vertex * limits.xyz),
-      places = new Map<string, number>(),
-      // UV seams and hard edges repeat vertices, so equal positions count as one here. The export never welds.
-      welded = triangles.map(vertex => {
-        const key = String(at(vertex).toArray()),
-          place = places.get(key) ?? vertex
-        places.set(key, place)
-        return place
-      }),
+      welded = weldCorners(positions, triangles),
       faces = Array.from({length: triangles.length / limits.triangle}, (_value, face) => face),
       corners = (face: number): readonly number[] =>
         welded.slice(face * limits.triangle, (face + 1) * limits.triangle),

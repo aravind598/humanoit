@@ -10,13 +10,17 @@ Include the steps, expected result, actual result, browser and operating system.
 
 ## Submit a change
 
-**Open pull requests against `dev`.** Start your branch from the latest [`dev`](https://github.com/azakhary/humanoit/tree/dev). On GitHub, set **base** to `dev` and check the diff before submitting. Maintainers use `main` for releases.
+**For this fork**, start your branch from the latest [`main` in `aravind598/humanoit`](https://github.com/aravind598/humanoit/tree/main). On GitHub, set **base repository** to `aravind598/humanoit` and **base** to `main`. Check the diff and the [fork’s submission requirements](AGENTS.md#issues-and-pull-requests).
 
-1. Follow the [local setup](README.md#run-locally). Keep the change focused and add a regression test for a bug fix where practical.
-2. Run `npm run test:public` for the checks that work without character packages. Tests that need optional files can skip. Run `npm test` with the local packs for the full suite. For a focused check, run a single file such as `node --test tests/app/licenses.test.mjs`.
+**Upstream** [`azakhary/humanoit`](https://github.com/azakhary/humanoit/tree/dev) uses `dev` for contributions and reserves `main` for releases.
+
+1. Keep the change focused and add a regression test for a bug fix where practical.
+2. Use **Node.js 24** for this fork’s checks. From the repository root, run `npm ci` and then `npm run test:public`. Public checks can skip tests that need optional character packages. Some tests import TypeScript directly. Try `node --test tests/platform/part-layout.test.mjs` for a quick example.
 3. Describe what changed, how you tested it and any checks you couldn't run. For visible changes, include a screenshot if you have permission to share everything in it.
 
 ## Run and test the editor
+
+The [editor preview](README.md#run-locally) supports Node.js 22.12 or newer. With the local packs installed, run `npm test` for the full suite.
 
 - `npm run dev` starts the browser editor. The separate `npm run dev:backend` profile gives the editor direct access to local packages and provider settings. Keep it on loopback.
 - With the development server running, use `node scripts/qa/settings.mjs` to check Settings with mock credentials or `node scripts/qa/cloth-cache.mjs` to exercise Dynamic previews in an isolated Chrome profile.
