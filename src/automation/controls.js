@@ -9,6 +9,8 @@ import {controlCatalog,listControls,setControls} from './controls-catalog.js'
 import {readPreview,setPreview} from './preview.js'
 import {rememberBrushView} from './face-groom.js'
 import {CommandError} from './errors.js'
+import {commands} from './controls-protocol.js'
+const commandsQuery=commands.humanoit_list_controls.inputSchema
 
 // A brush point uses the very same projection and framing as its PNG.
 // Run the callback synchronously so no intermediate view is exposed.
@@ -219,8 +221,37 @@ const /** @type {(node: unknown, key: string) => unknown} */
     return ''
   }
 
+/**
+ * Read the rig's own direction names and distinguish missing keys from explicit zero.
+ * Keep this separate from the writable catalog: provenance is not a native slider.
+ * @param {unknown} ctx - Current editor, read synchronously.
+ * @returns {Map<string, {info: {id: string, label: string, group: string, min: number, max: number, step: number, unit: string, value: number, readOnly: boolean}}>} Read-only observations.
+ */
+function gazeOverrideCatalog(ctx) {
+  const rawControls = field(field(field(ctx, 'body'), 'head'), 'rawControls')
+  const rawExpression = field(field(field(ctx, 's'), 'head'), 'rawExpression')
+  const overrides = rawExpression instanceof Object ? rawExpression : {}
+  /** @type {ReturnType<typeof gazeOverrideCatalog>} */
+  const catalog = new Map()
+  if (field(field(ctx, 's'), 'engine') === 'epic' && Array.isArray(rawControls)) {
+    for (const rawControl of rawControls) {
+      /** @type {unknown} */
+      const direction = rawControl
+      if (typeof direction === 'string' && /^eyeLook(?:Right|Left|Up|Down)[LR]$/u.test(direction)) {
+        const id = `gazeOverride.${direction}`
+        const value = Number(Object.hasOwn(overrides, direction) || Object.hasOwn(overrides, `CTRL_expressions.${direction}`))
+        catalog.set(id, {info: {id, label: `Override: ${direction}`, group: 'Gaze override provenance', min: 0, max: 1, step: 1, unit: '', value, readOnly: true}})
+      }
+    }
+  }
+  return catalog
+}
 export function run(ctx,name,args,{signal,progress,files,guard=()=>signal.throwIfAborted()}){
   signal.throwIfAborted()
+  if (name === 'humanoit_list_controls' && field(args, 'gazeProvenance') === true) {
+    const {ids, query, offset, limit} = commandsQuery.parse(args)
+    return listControls(gazeOverrideCatalog(ctx), {ids, query, offset, limit})
+  }
   switch(name){
     case 'humanoit_inspect_geometry':return import('./inspect-figure.js').then(({inspectFigure})=>inspectFigure(ctx,args))
     case 'humanoit_audit_character': {
