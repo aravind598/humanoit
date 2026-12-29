@@ -349,6 +349,13 @@
       }
     },
     {
+      "files": ["tests/platform/rig-motion.test.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
+        "node/no-top-level-await": "off"
+      }
+    },
+    {
       "files": ["tests/platform/layer-swap.test.mjs"],
       "rules": {
         "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
