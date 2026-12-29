@@ -15,9 +15,23 @@ const fixtures={
   'conform/face.js':`export const conformFace=async()=>{throw Error('Unexpected template solve')},
     bakeFace=async()=>({head:{preset:'test'},name:'test',bytes:'new-id'})`
 }
+/*
+ * Match only the test's source tree, even when the checkout itself is named src.
+ * Exact URLs also leave unrelated modules with matching suffixes to the loader.
+ */
+const sourceRoot = new globalThis.URL('../../src/', import.meta.url)
+const fixtureSources = new Map(
+  Object.entries(fixtures).map((/** @type {readonly [string, string]} */ [name, source]) => [
+    new globalThis.URL(name, sourceRoot).href,
+    source
+  ])
+)
 const hooks=registerHooks({load(url,context,next){
-  const source=fixtures[url.split('/src/').at(-1)]
-  return source?{format:'module',source,shortCircuit:true}:next(url,context)
+  const source=fixtureSources.get(url)
+  if (source === undefined) {
+    return next(url, context)
+  }
+  return {format: 'module', shortCircuit: true, source}
 }})
 const {buildConform,commitConform,units}=await import('../../src/conform/apply.js')
 await import('../../src/app/storage.js')
