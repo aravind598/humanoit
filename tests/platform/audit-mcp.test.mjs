@@ -28,6 +28,8 @@ import {mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js'
 import {runEditorCommand} from '../../src/automation/editor.js'
 import test, {mock} from 'node:test'
 import {z} from 'zod'
+import {settings, style} from '../../src/hair-studio/curves.js'
+import {usePageReader} from '../../src/platform/pack-reader.js'
 
 const anEntry = z.looseObject({layout: z.string().optional()}),
   answer = z.looseObject({components: z.array(anEntry), findings: z.array(z.unknown())}),
@@ -675,6 +677,188 @@ await test('only a bind collision on the selected MCP port warrants another pair
   assert.equal(busyPort(port - 1, {content, isError: true}), false)
   assert.equal(busyPort(port, {content: [{text: 'Pairing cancelled.', type: 'text'}], isError: true}), false)
 })
+
+await test(
+  'a paired client resumes a named saved strand design without replacing it',
+  /** @param {Context} context */ async context => {
+    const channel = stdio()
+    openTab(context, channel.stderr)
+    // Supply an empty synthetic solver table using the existing local package reader, not private assets.
+    usePageReader({
+      tables: {
+        'posing/solver-data.js': {
+          drivers: [],
+          twists: {},
+          count: 0,
+          packed: 'H4sIAAAAAAAAAwMAAAAAAAAAAAA='
+        }
+      }
+    })
+    context.after(() => {
+      usePageReader(undefined)
+    })
+    const ctx = editor(),
+      client = new Client({name: 'hair-resume-test', version: '1'}),
+      session = editorSession(ctx),
+      // Two synthetic straight guides. Their roots are fixed; the selected tip falls below the scalp.
+      src = Float32Array.from({length: 2 * 72}, (_, index) => {
+        const guide = Math.floor(index / 72),
+          station = Math.floor((index % 72) / 3)
+        return [guide === 0 ? -0.02 : 0.02, 1.7 - station * 0.011, 0.03].at(index % 3) ?? 0
+      }),
+      base = {src, strandOnly: true},
+      roots = new Float32Array([...src.subarray(0, 3), ...src.subarray(72, 75)]),
+      groom = {
+        ...settings('custom'),
+        strandOnly: true,
+        pending: false,
+        source: 'authored',
+        fit: {
+          scale: 100,
+          height: 100,
+          depth: 100,
+          x: 0,
+          y: 0,
+          z: 0,
+          pitch: 0,
+          yaw: 0,
+          parting: 0,
+          follow: false
+        },
+        lockGroups: [
+          {name: 'Left lock', guides: [0]},
+          {name: 'Right lock', guides: [1]}
+        ]
+      },
+      studio = {base, root: {visible: true}, styled: style(base, groom, roots)},
+      initial = {
+        engine: 'epic',
+        look: {hair: 'studio', groom},
+        attachments: {groom: {id: 'synthetic'}},
+        head: {},
+        wardrobe: {items: []}
+      }
+    let state = globalThis.structuredClone(initial)
+    Reflect.set(ctx, 's', state)
+    Reflect.set(ctx, 'saveId', 'original')
+    Reflect.set(ctx.stage.figure, 'studio', studio)
+    Reflect.set(ctx, 'edit', (/** @type {unknown} */ write) => {
+      ctx.undo.push(globalThis.structuredClone(state))
+      if (typeof write !== 'function') {
+        throw new TypeError('Missing edit callback.')
+      }
+      Reflect.apply(write, undefined, [state])
+      studio.styled = style(base, state.look.groom, roots)
+    })
+    /** @param {string} name @param {Readonly<Record<string, unknown>>} args */
+    const call = async (name, args = {}) => {
+      const result = await client.callTool({name, arguments: args})
+      return result
+    }
+    const revision = z.object({
+        structuredContent: z.object({revision: z.uuidv4(), groups: z.array(z.string())})
+      }),
+      measured = z.object({
+        structuredContent: z.object({
+          locks: z.array(
+            z.object({name: z.string(), points: z.array(z.tuple([z.number(), z.number(), z.number()]))})
+          )
+        })
+      }),
+      resume = async () => revision.parse(await call('humanoit_resume_hair_fit')).structuredContent,
+      measure = async () => {
+        const result = await call('humanoit_measure_hair_guides')
+        assert.notEqual(result.isError, true, JSON.stringify(result))
+        return measured.parse(result).structuredContent.locks
+      }
+    try {
+      await client.connect(channel)
+      assert.match(JSON.stringify(await pair(client, session)), /"connected":true/u)
+      assert.ok(
+        (await client.listTools()).tools.some(
+          /** @param {Readonly<{name: string, annotations?: Readonly<{readOnlyHint?: boolean | undefined}> | undefined}>} tool */
+          tool => tool.name === 'humanoit_resume_hair_fit' && tool.annotations?.readOnlyHint === true
+        )
+      )
+      const denied = await call('humanoit_resume_hair_fit')
+      assert.equal(denied.isError, true)
+      assert.match(JSON.stringify(denied), /allow project files/u)
+      session.setPermission('files', true)
+      const before = await measure()
+      // A read must not discard a pending replacement proposal for this document.
+      const pending = await call('humanoit_design_hair', {design: {family: 'bob'}})
+      assert.ok(z.object({proposal: z.uuidv4()}).parse(pending.structuredContent).proposal)
+      const blocked = await call('humanoit_resume_hair_fit')
+      assert.equal(blocked.isError, true)
+      assert.match(JSON.stringify(blocked), /pending hair proposal/u)
+      assert.equal((await call('humanoit_resume_hair_fit')).isError, true)
+      assert.deepEqual(await measure(), before)
+      assert.equal(ctx.undo.length, 1)
+      // Reopen past the proposal, then isolate revision expiry across a second document switch.
+      state = globalThis.structuredClone(initial)
+      Reflect.set(ctx, 's', state)
+      const original = await resume()
+      assert.deepEqual(original.groups, ['Left lock', 'Right lock'])
+      assert.equal(ctx.undo.length, 1)
+      state = globalThis.structuredClone(initial)
+      Reflect.set(ctx, 's', state)
+      Reflect.set(ctx, 'saveId', 'reopened')
+      const stale = await call('humanoit_fit_hair_groups', {
+        revision: original.revision,
+        groups: ['Left lock'],
+        adjust: {forward: 2}
+      })
+      assert.equal(stale.isError, true)
+      assert.match(JSON.stringify(stale), /Character or proposal changed/u)
+      const reopened = await resume()
+      assert.notEqual(reopened.revision, original.revision)
+      assert.deepEqual(await measure(), before)
+      assert.deepEqual(state, initial)
+      assert.equal(ctx.undo.length, 1)
+      const unknown = await call('humanoit_fit_hair_groups', {
+        revision: reopened.revision,
+        groups: ['Not a lock'],
+        adjust: {forward: 2}
+      })
+      assert.equal(unknown.isError, true)
+      assert.match(JSON.stringify(unknown), /Unknown hair group/u)
+      assert.deepEqual(state, initial)
+      const fitResult = await call('humanoit_fit_hair_groups', {
+        revision: reopened.revision,
+        groups: ['Left lock'],
+        adjust: {forward: 2}
+      })
+      assert.notEqual(fitResult.isError, true, JSON.stringify(fitResult))
+      const changed = revision.parse(fitResult).structuredContent
+      assert.notEqual(changed.revision, reopened.revision)
+      const after = await measure(),
+        oldTarget = before.at(0),
+        newTarget = after.at(0)
+      assert.ok(oldTarget && newTarget)
+      assert.deepEqual(newTarget.points.at(0), oldTarget.points.at(0))
+      assert.equal((newTarget.points.at(-1)?.at(2) ?? 0) - (oldTarget.points.at(-1)?.at(2) ?? 0), 2)
+      assert.deepEqual(after.at(1), before.at(1))
+      assert.deepEqual(state.wardrobe, initial.wardrobe)
+      assert.equal(ctx.undo.length, 2)
+      assert.equal(
+        (
+          await call('humanoit_fit_hair_groups', {
+            revision: reopened.revision,
+            groups: ['Left lock'],
+            adjust: {forward: 2}
+          })
+        ).isError,
+        true
+      )
+      studio.root.visible = false
+      assert.equal((await call('humanoit_resume_hair_fit')).isError, true)
+      assert.equal(ctx.undo.length, 2)
+    } finally {
+      session.disable()
+      await client.close()
+    }
+  }
+)
 
 await test(
   'a paired stdio server lists the tools with their hints and answers from the tab',
