@@ -423,6 +423,8 @@ const libraryImportRace = async context => {
   })
   const globals = {
     humanoitLibraryFixture: fixture,
+    // Other scenarios can leave a browser location behind in this headless host.
+    location: undefined,
     document: {addEventListener: ignore},
     cancelAnimationFrame: ignore,
     requestAnimationFrame: () => 1

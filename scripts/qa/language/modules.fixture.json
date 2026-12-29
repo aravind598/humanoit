@@ -76,6 +76,8 @@
     "source": "const first = true\nconst second = false\nfunction grouped() { const left = true, right = false }\nasync function load() { await Promise.resolve() }\nawait Promise.resolve()\nJSON.parse('{}').unsafe()\nPromise.resolve()\nfunction early(flag) { const value = flag; if (flag) { return }; const other = flag }",
     "rules": ["node(no-top-level-await)", "typescript(no-unsafe-call)", "typescript(no-floating-promises)"],
     "expected": {
+      "tests/platform/rig-preview.test.mjs": [6, 7],
+      "tests/platform/rig-preview-copy.test.mjs": [5, 6, 7],
       "tests/platform/rig-intake.test.mjs": [6, 7],
       "tests/platform/rig-intake-copy.test.mjs": [5, 6, 7],
       "services/character-maps/bake.mjs": [5, 6, 7],
@@ -125,6 +127,8 @@
       "tests/conform/spatial-quality.test.mjs": [3, 4, 5, 8, 9],
       "tests/conform/spatial-quality-neighbor.test.mjs": [1, 2, 3, 4, 5, 8, 9],
       "tests/conform/necklace.test.mjs": [3, 4, 5, 8, 9],
+      "tests/platform/rig-preview.test.mjs": [3, 4, 5, 8, 9],
+      "tests/platform/rig-preview-copy.test.mjs": [1, 2, 3, 4, 5, 8, 9],
       "tests/platform/rig-map.test.mjs": [3, 4, 5, 8, 9],
       "tests/platform/rig-map-copy.test.mjs": [1, 2, 3, 4, 5, 8, 9],
       "tests/conform/quality.test.mjs": [5, 8, 9],
