@@ -44,17 +44,20 @@ fitted `projectGarment` in the absolute spread-arm frame above. Author the GLB i
 forward. Node transforms are applied and the packet is written in millimetres.
 
 Geometry, UV0, flat colour, metalness, roughness and one base color texture carry over. Normals do not, and
-the native woven finish applies. Limits are 40,000 vertices, 80,000 triangles, 128 MiB, 2 m from the origin
-on each axis and UVs within ±100. The command refuses transparent or emissive materials, vertex colours,
-skins, morph targets, sparse accessors, other extensions, degenerate triangles, clothing labels on a joint
+the native woven finish applies. The source primitive may hold up to 800,000 vertices and 300,000 triangles,
+in a GLB up to 128 MiB. Each output (a whole part, an island or one side of a mask) may hold up to 40,000
+vertices and 80,000 triangles, 2 m from the origin on each axis and UVs within ±100. For a source over the
+output limits, see [work on a dense mesh](#work-on-a-dense-mesh).
+
+The command refuses transparent or emissive materials, vertex colours, skins, morph targets, sparse accessors, other extensions, degenerate triangles, clothing labels on a joint
 and a `partId` from older bytes. Then import the file, or replace a fitted layer as below.
 
 The texture must be an embedded PNG or JPEG on UV0, at most 512 px per side and 1,124,982 bytes, with linear
 magnification. Such an image is copied unchanged. A larger one, up to 4096 px per side, is refused unless the
-command ends with `--shrink`, which averages it to at most 512 px per side, saves it as PNG and reports both
-sizes on stderr. The source file is not changed. The packet's UVs already include
+command ends with `--shrink`, which averages RGB bytes by fractional texel coverage to at most 512 px per
+side, saves it as PNG and reports both sizes on stderr. The source file is not changed. The packet's UVs already include
 any `KHR_texture_transform` offset and scale. Rotation is refused. Native maps repeat, so clamped or mirrored
-wrap is accepted only when every UV stays half a texel inside the image (smaller mipmaps can still bleed). A
+wrap is accepted only when every referenced UV stays half a texel inside the image (smaller mipmaps can still bleed). A
 truncated image is refused, but pixels are not decoded, so other damage shows up when the editor loads it.
 `--shrink` does decode them: it refuses an interlaced PNG or one with missing pixel data, and may save a damaged
 JPEG with wrong or gray areas, so check the result.
@@ -73,14 +76,20 @@ node scripts/fit/rigid-parts.mts "$work/model.glb" node:0/primitive:0 ISLAND_ID 
 
 The list prints one line per island in order of its first triangle, with its `triangles` count and
 `worldBounds` as `[min, max]` in world metres. Triangles belong to one island when they share a vertex
-index, directly or through others. Positions are never welded and no cut is inferred, so an island is not
-a semantic part. UV seams and hard edges repeat vertices, so one visible object can list as several
-islands (a plain cube can list as six). A bridging triangle joins its neighbors into one. Use a mask when
-islands do not match the piece you want.
+index, directly or through others. No cut is inferred, so an island is not a semantic part. UV seams and
+hard edges repeat vertices, so one visible object can list as several islands (a plain cube can list as
+six). A bridging triangle joins its neighbors into one. Use a mask when islands do not match the piece you
+want.
+
+For a flat-shaded part, add `--join-edges` to the list command. Faces that share an exact edge position then
+list as one island too, and the command says so. Pieces that touch along an edge merge as well. A mask
+separates them. Export an ID from either list without the flag, which is refused with any other command.
 
 An island ID is `PART_ID-m` plus the same hash a mask of its faces would get, so it stops working when the
-source changes. A part that is one island lists and exports under `PART_ID`. Listing or exporting an island
-is refused above 1,000 islands. An island ID cannot be combined with a mask.
+source changes. A part that is one island lists and exports under `PART_ID`. Without the flag, faces that share
+an exact edge position are joined too only when there are more than 1,000 islands by vertex index, and the
+command says so. A shared point alone does not join them, and the export never welds. Listing or exporting an
+island is refused if there are still more than 1,000. An island ID cannot be combined with a mask.
 
 ## Split a fused part
 
@@ -139,9 +148,12 @@ node scripts/fit/rigid-parts.mts "$work/body.garment.json" join "$work/rebuilt.g
 
 Every open edge of the two packets must meet. If the surface had openings of its own, add the whole
 surface as exported before the split, without a mask (the second command). Only its open edges may then
-stay open, and they are printed as `openEdges`. A part with a new hole, a missing piece or a reshaped
-opening is refused. A rebuilt part that completely fills one of those openings is accepted, with a lower
-`openEdges`.
+stay open, and they are printed as `openEdges`. A new hole or reshaped cut opening is refused. A
+rebuilt part that completely fills an original opening is accepted, with a lower `openEdges`.
+Single-region converter splits must have matching source and mask tags on opposite sides.
+The report's `splitIdentity` is `matching` for that pair, or `unchecked` for external, legacy or
+multi-region packets. This checks tags, not component coverage: a missing closed island may leave
+no open edges. Compare both sides with the original whole before replacing the worn layer.
 
 A rim point of the rebuilt part within 0.01 mm of a remainder rim point, or of an open point of that
 whole surface, is snapped onto it. The remainder never moves, and nothing is filled or stretched. The
@@ -150,11 +162,45 @@ twice against the vertex budget, and a source close to the budget can be split b
 layer keeps the remainder's finish and base coverage. The rebuilt part's base coverage is dropped. Packets
 store no normals, so a curved surface may show a crease at the seam. Check it rendered and in motion.
 
+Add `--smooth-seam` and the whole surface to shade across the cut as the whole did. It needs one mesh part
+in each of the three packets and equal finishes for the two sides (region names aside). The result is one
+part, named after the whole's region. The sides share a vertex only where both triangles of a cut edge used
+one vertex in the whole and their UVs agree within 0.01 packet units, so its creases and UV seams stay. The
+report adds `sharedVertices`. Different finishes keep two parts, and their seam stays. Without the option,
+the command says when it would help.
+
+When the exact edges do not meet, open points within 0.01 mm of the same point count as one, so rounding
+noise does not split a seam. Nothing in the remainder moves, but a crack up to 0.02 mm across can
+close. If the exact edges do meet, noise in the whole surface is still printed in `openEdges`.
+
 A refused run writes nothing. Packets must hold one project mesh each, up to 32 MB, with the same mesh
 type, joint and rigid fit and different region names. Boundaries that do not match are reported with the
 unmatched edge counts and largest distance. Output over the native mesh budget is refused. So is any edge
 shared by more than two triangles or walked the same way by two, so double-sided surfaces and inconsistent
 winding cannot be rejoined. To wear the result, replace the layer as below.
+
+## Work on a dense mesh
+
+To rebuild a detail of a source over the output limits, join only a working region around it.
+
+1. Write three masks over the source. **W**, the working region, holds the detail and a margin, up to about
+   35,000 vertices, so the joined layer stays under 40,000. **M** is the detail to rebuild, inside W and not
+   touching W's outer edge. The ring **W−M** lists every face of W that is not in M. `propose` with a box
+   gives W and M, and this writes the ring:
+
+   ```sh
+   node -e 'const [w,m,o]=process.argv.slice(1),fs=require("fs"),read=f=>JSON.parse(fs.readFileSync(f)),a=read(w),skip=new Set(read(m).faces);fs.writeFileSync(o,JSON.stringify({id:a.id,faces:a.faces.filter(f=>!skip.has(f))}),{flag:"wx"})' "$work/w.mask.json" "$work/m.mask.json" "$work/ring.mask.json"
+   ```
+
+2. Export the `selected` side of each mask with the same joint or `garment`: `w.garment.json`, `m.garment.json` and `ring.garment.json`.
+3. Rebuild M from `m.garment.json`, keeping its rim still. Convert the rebuilt GLB without a mask.
+4. Join the ring and the rebuilt detail, with W as the whole surface:
+   `rigid-parts.mts "$work/ring.garment.json" join "$work/rebuilt.garment.json" head "Working" "$work/joined.garment.json" "$work/w.garment.json"`.
+5. Export everything outside W with further masks, as chunks within the output limits, and wear each as its
+   own layer.
+
+Leave W's outer edge untouched, so the chunks still meet it. Each layer is shaded on its own, so lines may
+show between layers.
 
 ## Replace a fitted layer
 
@@ -162,6 +208,10 @@ In **Clothing → Outfit**, select the layer, then choose **Import → Replace s
 Use one local `.garment.json` containing the same kind of fitted mesh. A `projectProp` must use
 the same joint and local frame. A `projectGarment` must use the spread-arm frame above.
 The packet supplies the geometry, UVs and region materials, including dye and texture maps.
+For a replacement, prepare each embedded map at most 512 pixels wide and 512 pixels high.
+Both the chooser and `humanoit_import_garment` with `replace` refuse a larger map before changing
+the outfit. Resize a copy yourself or use the GLB converter’s explicit `--shrink` option above.
+Offline joins read packets the same way, so they refuse larger maps too.
 The slot keeps its ID, name, order, visibility and rigid fit or Studio base coverage.
 
 Cancel to keep the outfit. If the selected layer changes during import, check the selection

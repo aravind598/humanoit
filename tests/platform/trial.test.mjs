@@ -39,6 +39,7 @@ test('trial output rejects sibling repositories and linked worktrees through ali
 function fixture({busy=false,drift=false}={}){
   const original={ 'face.jawWidth':0 }
   let state={...original},resets=0
+  /** @type {unknown[]} */
   const calls=[]
   async function call(name,args){
     calls.push(name)
@@ -57,7 +58,18 @@ function fixture({busy=false,drift=false}={}){
       default:throw Error('Unexpected call '+name)
     }
   }
-  return {call,calls,frame:()=>{},geometry:()=>({low:0}),reset(){state={...original};resets++},
+  return {
+    call,
+    calls,
+    // Absent reviewers, named so that the type matches what compare takes.
+    review: undefined,
+    reopenCandidate: undefined,
+    frame: () => null,
+    geometry: () => ({low: 0}),
+    reset() {
+      state = {...original}
+      resets += 1
+    },
     check(count){assert.deepEqual(state,original);assert.equal(resets,count);assert(!calls.includes('save_project'))}}
 }
 test('trial recipes are versioned and reject paths, unknown fields and pose edits',()=>{

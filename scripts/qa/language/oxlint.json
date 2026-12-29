@@ -11,53 +11,41 @@
   },
   "overrides": [
     {
+      "files": ["scripts/fit/**", "src/conform/**"],
+      "rules": {
+        "no-restricted-globals": [
+          "warn",
+          "alert", "document", "fetch", "HTMLElement", "Image", "localStorage", "location", "navigator",
+          "requestAnimationFrame", "sessionStorage", "window"
+        ],
+        "no-restricted-imports": [
+          "warn",
+          {
+            "patterns": [
+              {
+                "group": ["**/app/**", "**/studio/**", "**/ui/**", "**/wizard/**", "react", "react-dom", "react-dom/*"],
+                "message": "Calculation code must not import UI code."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["**/*.jsx", "**/*.tsx"],
       "plugins": ["react"],
       "rules": {"react/rules-of-hooks": "warn", "react/exhaustive-deps": "warn"}
     },
     {
-      "files": ["src/clothing/normal-export.js", "src/automation/outfit-edit.ts", "src/automation/outfit-mesh.ts"],
-      "rules": {"import/no-default-export": "off"}
-    },
-    {
       "files": ["tests/clothing/normal-export.test.mjs"],
       "rules": {
-        "import/no-relative-parent-imports": "off",
         "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}]
-      }
-    },
-    {
-      "files": [
-        "scripts/character-runtime/isolated.mjs",
-        "scripts/local-setup.mjs",
-        "services/character-maps/preview.mjs"
-      ],
-      "rules": {
-        "one-var": ["warn", "never"]
-      }
-    },
-    {
-      "files": ["services/character-maps/bake.mjs"],
-      "rules": {
-        "one-var": ["warn", {"const": "never"}]
-      }
-    },
-    {
-      "files": ["tests/platform/character-maps.test.mjs"],
-      "rules": {
-        "oxc/no-async-await": "off"
       }
     },
     {
       "files": ["tests/platform/character-maps.test.mjs"],
       "rules": {
         "node/no-top-level-await": "off"
-      }
-    },
-    {
-      "files": ["scripts/local-setup.mjs", "services/character-maps/preview.mjs"],
-      "rules": {
-        "oxc/no-async-await": "off"
       }
     },
     {
@@ -80,31 +68,8 @@
             "allow": ["node:assert/strict", "node:test", "node:fs/promises", "node:os"]
           }
         ],
-        "import/no-relative-parent-imports": "off",
-        "node/no-top-level-await": "off",
-        "oxc/no-async-await": "off",
-        "one-var": ["warn", "never"]
+        "node/no-top-level-await": "off"
       }
-    },
-    {
-      "files": [
-        "scripts/character-runtime/isolated.mjs",
-        "scripts/inspect-glb.mjs",
-        "services/character-maps/preview.mjs",
-        "src/automation/controls-protocol.js",
-        "src/automation/inspect-figure.js",
-        "src/automation/quality-protocol.js",
-        "tests/conform/inspect-animation.test.mjs",
-        "tests/conform/necklace.test.mjs",
-        "tests/conform/part-comparison.test.mjs",
-        "tests/conform/quality.test.mjs",
-        "tests/conform/spatial-quality.test.mjs",
-        "tests/fixtures/necklace.mjs",
-        "tests/platform/part-source.test.mjs",
-        "tests/hair-studio/saved-job.page.ts",
-        "src/automation/outfit-mesh.ts"
-      ],
-      "rules": {"import/no-relative-parent-imports": "off"}
     },
     {
       "files": ["tests/conform/inspect-animation.test.mjs", "tests/conform/part-comparison.test.mjs"],
@@ -127,73 +92,15 @@
       "rules": {"import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict"]}]}
     },
     {
-      "files": [
-        "scripts/inspect-glb.mjs",
-        "src/automation/inspect-figure.js",
-        "src/automation/quality-highlight.js",
-        "src/automation/quality-protocol.js",
-        "src/conform/diagnostic-schema.js",
-        "src/conform/quality-profile.js",
-        "src/conform/spatial-quality.js",
-        "tests/fixtures/necklace.mjs"
-      ],
-      "rules": {"import/no-named-export": "off"}
-    },
-    {
-      "files": [
-        "scripts/inspect-animation.mjs",
-        "services/character-maps/preview.mjs",
-        "src/conform/character-quality.js"
-      ],
-      "rules": {"import/no-named-export": "off", "import/prefer-default-export": "off"}
-    },
-    {
-      "files": ["scripts/fit/part-review.ts", "scripts/fit/part-source.ts"],
-      "rules": {"no-ternary": "off"}
-    },
-    {
-      "files": ["scripts/fit/part-source.ts"],
-      "rules": {
-        "import/no-relative-parent-imports": "off",
-        "import/no-named-export": "off",
-        "import/prefer-default-export": "off"
-      }
-    },
-    {
-      "files": ["scripts/fit/part-source.ts", "src/clothing/project-parts.ts"],
-      "rules": {"no-magic-numbers": ["warn", {"ignore": [0, 1]}]}
-    },
-    {
-      "files": ["src/clothing/project-parts.ts"],
-      "rules": {
-        "import/no-named-export": "off",
-        "one-var": ["warn", "never"],
-        "oxc/no-async-await": "off"
-      }
-    },
-    {
-      "files": ["src/clothing/library.js"],
-      "rules": {
-        "import/no-named-export": "off",
-        "import/group-exports": "off",
-        "one-var": ["warn", {"const": "never"}]
-      }
-    },
-    {
       "files": ["tests/platform/project-parts.test.mjs"],
       "rules": {
-        "import/no-relative-parent-imports": "off",
         "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
-        "node/no-top-level-await": "off",
-        "one-var": ["warn", "never"],
-        "oxc/no-async-await": "off"
+        "node/no-top-level-await": "off"
       }
     },
     {
       "files": ["scripts/fit/rigid-parts.mts"],
       "rules": {
-        "no-magic-numbers": ["warn", {"ignore": [1]}],
-        "import/no-relative-parent-imports": "off",
         "import/no-nodejs-modules": ["warn", {"allow": ["node:fs/promises", "node:path"]}],
         "node/no-top-level-await": "off"
       }
@@ -201,7 +108,6 @@
     {
       "files": ["tests/platform/project-parts-cli.test.mjs"],
       "rules": {
-        "import/no-relative-parent-imports": "off",
         "import/no-nodejs-modules": [
           "warn",
           {"allow": ["node:assert/strict", "node:child_process", "node:fs/promises", "node:os"]}
@@ -211,12 +117,15 @@
       }
     },
     {
-      "files": [
-        "scripts/fit/part-review.ts", "scripts/qa/parts-preview.mts", "scripts/qa/parts.mts",
-        "tests/platform/project-parts-cli.test.mjs", "tests/platform/project-parts-fixture.mjs",
-        "tests/platform/project-parts.test.mjs"
-      ],
-      "rules": {"no-magic-numbers": ["warn", {"ignore": [0]}]}
+      "files": ["desktop/main.ts"],
+      "rules": {"import/no-nodejs-modules": ["warn", {"allow": ["node:child_process", "node:fs/promises"]}]}
+    },
+    {
+      "files": ["tests/platform/desktop.test.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
+        "node/no-top-level-await": "off"
+      }
     },
     {
       "files": ["scripts/editor-build.mjs"],
@@ -242,15 +151,12 @@
     {
       "files": ["scripts/qa/web.mjs"],
       "rules": {
-        "import/no-relative-parent-imports": "off",
-        "node/no-top-level-await": "off",
-        "one-var": ["warn", "never"]
+        "node/no-top-level-await": "off"
       }
     },
     {
       "files": ["scripts/qa/shipped-companion.mts"],
       "rules": {
-        "import/no-named-export": "off",
         "import/no-nodejs-modules": [
           "warn",
           {
@@ -263,19 +169,7 @@
               "node:process"
             ]
           }
-        ],
-        "import/no-relative-parent-imports": "off",
-        "one-var": ["warn", "never"],
-        "oxc/no-async-await": "off"
-      }
-    },
-    {
-      "files": ["src/app/sequence-panel.js"],
-      "rules": {
-        "import/no-named-export": "off",
-        "import/group-exports": "off",
-        "one-var": ["warn", {"const": "never"}],
-        "unicorn/no-null": "off"
+        ]
       }
     },
     {
@@ -292,15 +186,9 @@
         "clearInterval": "readonly"
       },
       "rules": {
-        "one-var": ["warn", "never"],
-        "func-style": ["warn", "declaration", {"allowArrowFunctions": true}],
         "no-use-before-define": ["warn", {"functions": false}],
-        "import/no-named-export": "off",
         "import/group-exports": "off",
         "import/exports-last": "off",
-        "promise/avoid-new": "off",
-        "max-statements": ["warn", {"max": 14}],
-        "oxc/no-async-await": "off",
         "typescript/promise-function-async": "off",
         "typescript/prefer-readonly-parameter-types": [
           "warn",
@@ -317,24 +205,17 @@
         "photo-studio/surface-filter.ts"
       ],
       "rules": {
-        "import/no-named-export": "off",
-        "import/prefer-default-export": "off",
-        "one-var": ["warn", "never"],
-        "func-style": ["warn", "declaration", {"allowArrowFunctions": true}],
         "jsdoc/require-param-type": "off",
         "jsdoc/require-returns-type": "off"
       }
     },
     {
       "files": ["photo-studio/advanced.ts"],
-      "globals": {"document": "readonly", "matchMedia": "readonly", "performance": "readonly"},
-      "rules": {"oxc/no-async-await": "off"}
+      "globals": {"document": "readonly", "matchMedia": "readonly", "performance": "readonly"}
     },
     {
       "files": ["photo-studio/viewer.js"],
       "rules": {
-        "one-var": ["warn", "never"],
-        "oxc/no-async-await": "off",
         "no-await-in-loop": "off"
       }
     },
@@ -342,11 +223,7 @@
       "files": ["photo-studio/motion-budget.test.mjs"],
       "rules": {
         "import/no-nodejs-modules": "off",
-        "no-magic-numbers": ["warn", {"ignore": [0, 1, 30, 60, 80, 128, 256, 512, 640, 1024]}],
-        "node/no-top-level-await": "off",
-        "one-var": ["warn", "never"],
-        "func-style": ["warn", "declaration", {"allowArrowFunctions": true}],
-        "oxc/no-async-await": "off"
+        "node/no-top-level-await": "off"
       }
     },
     {
@@ -354,9 +231,6 @@
       "globals": {"AbortController": "readonly", "Event": "readonly", "EventTarget": "readonly"},
       "rules": {
         "node/no-top-level-await": "off",
-        "one-var": ["warn", "never"],
-        "func-style": ["warn", "declaration", {"allowArrowFunctions": true}],
-        "oxc/no-async-await": "off",
         "typescript/prefer-readonly-parameter-types": [
           "warn",
           {"allow": [{"from": "package", "package": "@types/node", "name": "TestContext"}]}
@@ -367,18 +241,10 @@
       "files": ["scripts/qa/language/check.mts"],
       "rules": {
         "node/no-sync": "off",
-        "no-magic-numbers": ["warn", {"ignore": [0, 1]}],
-        "max-statements": ["warn", {"max": 15}],
-        "one-var": ["warn", "never"],
         "node/no-top-level-await": "off",
         "import/no-nodejs-modules": "off",
-        "oxc/no-async-await": "off",
-        "oxc/no-rest-spread-properties": "off",
-        "func-style": ["warn", "declaration", {"allowArrowFunctions": true}],
-        "import/no-named-export": "off",
         "jsdoc/require-param-type": "off",
         "jsdoc/require-returns-type": "off",
-        "max-lines": ["warn", {"skipBlankLines": true, "skipComments": true}],
         "no-await-in-loop": "off",
         "typescript/prefer-readonly-parameter-types": [
           "warn",
@@ -400,14 +266,7 @@
       "files": ["scripts/qa/language/oxc.mts"],
       "rules": {
         "node/no-sync": "off",
-        "no-magic-numbers": ["warn", {"ignore": [-1, 0, 1]}],
-        "max-statements": ["warn", {"max": 15}],
-        "one-var": ["warn", "never"],
         "import/no-nodejs-modules": "off",
-        "oxc/no-async-await": "off",
-        "oxc/no-rest-spread-properties": "off",
-        "func-style": ["warn", "declaration", {"allowArrowFunctions": true}],
-        "import/no-named-export": "off",
         "jsdoc/require-param-type": "off",
         "jsdoc/require-returns-type": "off",
         "typescript/prefer-readonly-parameter-types": [
@@ -425,28 +284,18 @@
       "files": ["scripts/qa/language/check.test.mts"],
       "rules": {
         "node/no-sync": "off",
-        "no-magic-numbers": ["warn", {"ignore": [0, 1]}],
-        "max-statements": ["warn", {"max": 15}],
-        "one-var": ["warn", "never"],
         "node/no-top-level-await": "off",
         "import/no-nodejs-modules": "off",
-        "oxc/no-async-await": "off",
-        "oxc/no-rest-spread-properties": "off",
-        "unicorn/no-null": "off",
         "typescript/prefer-readonly-parameter-types": [
           "warn",
           {"allow": [{"from": "package", "package": "@types/node", "name": "TestContext"}]}
-        ],
-        "func-style": ["warn", "declaration", {"allowArrowFunctions": true}]
+        ]
       }
     },
-    {"files": ["scripts/qa/language/format.mts"], "rules": {"import/no-default-export": "off"}},
     {
       "files": ["scripts/package-audit.mjs"],
       "rules": {
-        "node/no-sync": "off",
-        "one-var": ["warn", "never"],
-        "func-style": ["warn", "declaration", {"allowArrowFunctions": true}]
+        "node/no-sync": "off"
       },
       "globals": {"process": "readonly"}
     },
@@ -454,9 +303,6 @@
       "files": ["tests/platform/package-audit.test.mjs"],
       "rules": {
         "node/no-sync": "off",
-        "no-magic-numbers": ["warn", {"ignore": [0]}],
-        "max-statements": ["warn", {"max": 15}],
-        "one-var": ["warn", "never"],
         "node/no-top-level-await": "off",
         "typescript/prefer-readonly-parameter-types": [
           "warn",
@@ -467,52 +313,25 @@
     {
       "files": ["tests/platform/capture-switch.test.mjs"],
       "rules": {
-        "one-var": ["warn", "never"],
-        "oxc/no-async-await": "off",
-        "import/no-relative-parent-imports": "off",
         "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:module", "node:test"]}],
         "node/no-top-level-await": "off"
-      }
-    },
-    {
-      "files": ["src/automation/session-work.ts", "src/hair-studio/saved-job.ts"],
-      "rules": {
-        "oxc/no-async-await": "off",
-        "import/no-named-export": "off"
       }
     },
     {
       "files": ["tests/hair-studio/saved-job.test.mjs"],
       "rules": {
         "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
-        "node/no-top-level-await": "off",
-        "one-var": ["warn", "never"],
-        "oxc/no-async-await": "off"
-      }
-    },
-    {
-      "files": ["src/automation/session.js"],
-      "rules": {
-        "max-lines": ["warn", {"max": 432}]
+        "node/no-top-level-await": "off"
       }
     },
     {
       "files": ["tests/companion/mcp-guides.test.mjs"],
       "rules": {
-        "import/no-relative-parent-imports": "off",
         "import/no-nodejs-modules": [
           "warn",
           {"allow": ["node:assert/strict", "node:fs/promises", "node:os", "node:test"]}
         ],
-        "node/no-top-level-await": "off",
-        "oxc/no-async-await": "off"
-      }
-    },
-    {
-      "files": ["src/automation/garment-import.js"],
-      "rules": {
-        "import/max-dependencies": ["warn", {"max": 12}],
-        "one-var": ["warn", "consecutive"]
+        "node/no-top-level-await": "off"
       }
     },
     {
@@ -526,9 +345,7 @@
       "files": ["tests/platform/layer-swap.test.mjs"],
       "rules": {
         "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
-        "import/no-relative-parent-imports": "off",
-        "node/no-top-level-await": "off",
-        "one-var": ["warn", "never"]
+        "node/no-top-level-await": "off"
       }
     },
     {
@@ -540,6 +357,19 @@
       "rules": {
         "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
         "node/no-top-level-await": "off"
+      }
+    },
+    {
+      "files": ["tests/platform/audit-mcp-ready.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:diagnostics_channel"]}]
+      }
+    },
+    {
+      "files": ["tests/platform/mcp-lifecycle-hook.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:fs", "node:module"]}],
+        "node/no-sync": "off"
       }
     },
     {

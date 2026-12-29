@@ -1,6 +1,8 @@
-import {Color, NoBlending, NormalBlending, Vector3} from 'three'
+import {Color, NoBlending, NormalBlending, Object3D, Vector3} from 'three'
+import {commands} from './controls-protocol.js'
 import {inspectSurface, label} from '../conform/inspection.js'
 import {materialAudit} from '../conform/diagnostic-schema.js'
+import {fiberState} from '../portrait/fiber-light.js'
 import {measureSurvey} from '../survey/index.js'
 import {wallReport as report} from '../conform/spatial-quality.js'
 
@@ -166,10 +168,69 @@ function anatomy(body,model,matrix){
     landmarks:Object.fromEntries(Object.entries(diagnostics.landmarks).map(([key,p])=>[key,world(p)]))}
 }
 
+/**
+ * @param {unknown} group - The figure root.
+ * @param {unknown} id - The requested source or neighbor ID.
+ * @returns {boolean} Whether the named facial fiber mesh is GPU-posed.
+ */
+function gpuPosedAt(group, id) {
+  if (!(group instanceof Object3D) || typeof id !== 'string') {
+    return false
+  }
+  const [root, ...steps] = id.split('/')
+  if (root !== 'figure') {
+    return false
+  }
+  /** @type {Object3D | undefined} */
+  let mesh = group
+  for (const step of steps) {
+    const index = Number(step)
+    mesh =
+      Number.isSafeInteger(index) && index >= 0 && String(index) === step
+        ? mesh?.children.at(index)
+        : undefined
+  }
+  /** @type {unknown} */
+  const state = fiberState(mesh)
+  return Boolean(materialAudit.fields(state).pose)
+}
+
+/**
+ * @param {unknown} figure - The native figure.
+ * @param {readonly unknown[]} items - Inventory built in this call.
+ * @param {unknown} query - The inspector's request, left unchanged.
+ * @returns {ReturnType<typeof commands.humanoit_inspect_geometry.outputSchema.parse>} Validated report.
+ */
+function figureReport(figure, items, query) {
+  const {against, audit, baseline, budget, id, poses, zone} = materialAudit.fields(query),
+    {group} = materialAudit.fields(figure)
+  let rows = items
+  /*
+   * The GPU can advance facial fibers before their lazy CPU cache refreshes.
+   * Refuse position-dependent audits of either surface, without refreshing the pose.
+   * Preserve raw CPU buffer inspection, including when it contains zeros.
+   */
+  if (
+    [audit, budget, against, zone, poses, baseline].some(Boolean) &&
+    [id, against].some(part => gpuPosedAt(group, part))
+  ) {
+    rows = items.map(item => {
+      const row = materialAudit.fields(item)
+      return row.id === id && typeof row.read === 'function'
+        ? {
+            ...row,
+            read: () => ({unavailable: 'GPU-posed facial fibers have no validated current CPU positions.'})
+          }
+        : item
+    })
+  }
+  return commands.humanoit_inspect_geometry.outputSchema.parse(report('editor', rows, query))
+}
+
 // Measures the fitted body on its native CPU surface, before UV duplication and trimming.
 export function inspectFigure(ctx,query){
   const {figure}=ctx.stage,model=ctx.stage.model??ctx.model
-  const items=[]
+  const items = Array.of()
   function visit(node,path,parent,visible){
     const body=node===figure.mesh,id=body?'body':path
     visible=visible&&node.visible
@@ -223,5 +284,5 @@ export function inspectFigure(ctx,query){
     node.children.forEach((child,i)=>visit(child,path+'/'+i,id,visible))
   }
   visit(figure.group,'figure',null,true)
-  return report('editor',items,query)
+  return figureReport(figure, items, query)
 }

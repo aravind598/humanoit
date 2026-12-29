@@ -1,5 +1,6 @@
-// DNA generation 2, version 5. All lengths, offsets, indices and floats
+// DNA generation 2, version 5 (and 8 for Unreal 5.9 bodies). All lengths, offsets, indices and floats
 // in a DNA file are big endian. Never trust an imported vector's length.
+import {isBodyLayout} from './unreal59-layout.ts'
 const encode=new TextEncoder()
 const decode=new TextDecoder('utf-8',{fatal:true})
 export const FILE_LIMIT=32*1024*1024
@@ -110,7 +111,7 @@ export function directory(bytes){
   const r=new Reader(bytes)
   requireDNA(decode.decode(r.take(3))==='DNA','This is not an Epic DNA file.')
   const version=r.u16()+'.'+r.u16()
-  requireDNA(version==='2.5','Expected MetaHuman body DNA 2.5. Received '+version+'.')
+  requireDNA(version==='2.5'||version==='2.8','Expected MetaHuman body DNA 2.5 or 2.8. Received '+version+'.')
   const count=r.u32(),layers=new Map()
   requireDNA(count>=4&&count<=32,'Invalid section count.')
   const spans=[]
@@ -126,6 +127,7 @@ export function directory(bytes){
   for(const key of ['desc','defn','bhvr','geom']){
     requireDNA(layers.get(key)?.revision===0x10001,'Missing or incompatible '+key+' layer.')
   }
+  requireDNA(version==='2.5'||isBodyLayout(layers),'Unrecognised 2.8 layout. Only Unreal 5.9 bodies are read.')
   return {version,layers}
 }
 export function assemble(parts,values){

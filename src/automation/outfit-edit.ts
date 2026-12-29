@@ -43,7 +43,7 @@ interface Prepared {
 }
 interface Receipt {
   readonly applied: boolean
-  readonly id?: string
+  readonly id?: string | undefined
   readonly meshBudget: Readonly<Record<string, unknown>>
   readonly triangles: number
   readonly version?: string
