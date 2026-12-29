@@ -244,6 +244,59 @@ await test('reject malformed, empty, extra and incompatible layers without chang
   assert.deepEqual(original, before)
 })
 
+/** @type {(field: string, value: string, maps?: readonly string[]) => File} */
+const texturePacket = (field, value, maps = []) => {
+  const layer = {...source, regions: {piece: {material: {...material, [field]: value}}}}
+  return new globalThis.File([JSON.stringify({items: [layer], maps, version: 1})], 'piece.garment.json')
+}
+
+await test('an explicit paint map cannot disappear during a mesh replacement', async () => {
+  const worn = outfit(stored)
+  const before = globalThis.structuredClone(worn)
+  const replace = startReplacement(worn)
+  const damaged = 'data:image/png;base64,abc!'
+  const commit = () => assert.fail('A damaged map must not create a history entry')
+  await assert.rejects(replace(texturePacket('colorMap', '@map:0', [damaged]), commit), /embedded PNG/u)
+  await assert.rejects(replace(texturePacket('normalMap', damaged), commit), /embedded PNG/u)
+  await assert.rejects(replace(texturePacket('colorMap', '@map:99'), commit), /Missing garment texture/u)
+  assert.deepEqual(worn, before)
+  const painted = await replace(texturePacket('colorMap', '@map:0', [colorMap]))
+  assert.deepEqual(normalizeWardrobe(packWardrobe(painted)), painted)
+  assert.deepEqual(painted, await replace(packet([source])))
+  const unpainted = await replace(texturePacket('colorMap', '', [damaged]))
+  assert.deepEqual(unpainted, await replace(texturePacket('colorMap', '')))
+  assert.deepEqual(painted, await replace(texturePacket('colorMap', '@map:0', [colorMap, damaged])))
+})
+
+await test('reject a damaged normal map before the Clothing editor acknowledges the edit', async () => {
+  const wardrobe = outfit(stored)
+  const before = globalThis.structuredClone(wardrobe)
+  const file = texturePacket('normalMap', 'data:image/webp;base64,broken!')
+  let refused = false
+  const editor = {
+    clothing: {showOutfit: () => assert.fail('changed outfit')},
+    edit: () => assert.fail('wrote history'),
+    /** @param {unknown} reason - Passed through the same error hook as the native chooser. */
+    error: reason => {
+      assert.ok(reason instanceof PartReplacementError)
+      assert.match(reason.message, /embedded PNG/u)
+      assert.doesNotMatch(reason.message, /broken/u)
+      refused = true
+    },
+    notify: () => assert.fail('false success'),
+    s: {engine: 'epic', wardrobe},
+    tab: 'Clothing'
+  }
+  const action = importAction(editor, async () => {
+    await Promise.resolve()
+    return file
+  })
+  assert.ok(action !== false)
+  await action.run()
+  assert.equal(refused, true)
+  assert.deepEqual(editor.s.wardrobe, before)
+})
+
 await test('reject a different joint and rigid clothing before accepting geometry', async () => {
   const replace = startReplacement(outfit(stored))
   const wrist = globalThis.structuredClone(source)

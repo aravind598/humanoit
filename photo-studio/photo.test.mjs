@@ -114,6 +114,58 @@ await checkLateRelease('renderer.init')
 await checkLateRelease('parseAsync')
 await checkLateRelease('setScene')
 
+await test('lifetime drains cleanup after a callback throws, even with reentrant registration', t => {
+  const owner = lifetime(),
+    failure = new Error('Cleanup failed.')
+  /** @type {string[]} */
+  const calls = []
+  /** @type {unknown[]} */
+  const warnings = []
+  t.mock.method(globalThis.console, 'warn', (/** @type {unknown} */ warning) => {
+    warnings.push(warning)
+  })
+  assert.equal(owner.closed, false)
+  assert.equal(
+    owner.own(() => {
+      calls.push('first')
+    }),
+    true
+  )
+  assert.equal(
+    owner.own(() => {
+      calls.push('throws')
+      throw failure
+    }),
+    true
+  )
+  assert.equal(
+    owner.own(() => {
+      calls.push('reenter')
+      assert.equal(owner.closed, true)
+      assert.equal(
+        owner.own(() => {
+          calls.push('registered while closing')
+        }),
+        false
+      )
+    }),
+    true
+  )
+  owner.close()
+  owner.close()
+  assert.equal(owner.closed, true)
+  assert.deepEqual(calls, ['reenter', 'registered while closing', 'throws', 'first'])
+  assert.deepEqual(warnings, [failure])
+  assert.throws(
+    () =>
+      owner.own(() => {
+        throw failure
+      }),
+    error => error === failure
+  )
+  assert.deepEqual(warnings, [failure])
+})
+
 await test('exclude backdrop and floor, use material eye landmarks, reject empty scenes', () => {
   const root = new Group(),
     /** @type {(name: string, size: readonly [number, number, number], y: number) => void} */
