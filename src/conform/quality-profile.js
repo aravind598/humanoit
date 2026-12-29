@@ -1,6 +1,7 @@
 import {Box3, BufferAttribute, Matrix3, Matrix4, Vector3} from 'three'
 import {either, idSchema, keepSide, readSides, spread, tally} from './part-profile.js'
 import {glbScene} from './geometry.js'
+import {referencedVertices} from './vertex-use.js'
 import {z} from 'zod'
 
 /** @template {object} V @typedef {import('./part-profile.js').Measure<V>} Measure */
@@ -264,42 +265,54 @@ class Part {
     if (!same || index.length !== candidate.index.length) {
       return {unknown: 'Face correspondence changed.'}
     }
+    const selection = referencedVertices(
+      index.length > 0 ? index : null,
+      positions.length / Part.limits.corners
+    )
+    if (!selection.valid) {
+      return {unknown: 'Face correspondence is invalid.'}
+    }
+    const {ids} = selection
     return {
       value: {
-        attributes: Part.attributeChange(attributes, candidate.attributes ?? {}),
-        displacement: Part.distances(positions, candidate.positions)
+        attributes: Part.attributeChange(attributes, candidate.attributes ?? {}, ids),
+        displacement: Part.distances(positions, candidate.positions, ids)
       }
     }
   }
-  /** @type {(first: Attributes, second: Attributes) => object} - An attribute neither side has is left out. */
-  static attributeChange = (first, second) => {
+  /** @type {(first: Attributes, second: Attributes, ids: Readonly<ArrayLike<number | undefined>> | null) => object} - An attribute neither side has is left out. */
+  static attributeChange = (first, second, ids) => {
     const missing = {unknown: 'The attribute is missing.'},
       names = new Set([...Object.keys(first), ...Object.keys(second)])
     return Object.fromEntries(
-      [...names].map(name => [name, either(first[name] ?? missing, second[name] ?? missing, Part.gaps)])
+      [...names].map(name => [
+        name,
+        either(first[name] ?? missing, second[name] ?? missing, (a, b) => Part.gaps(a, b, ids))
+      ])
     )
   }
-  /** @type {(first: Lanes, second: Lanes) => object} - Euclidean distance over all lanes. */
-  static gaps = ({lanes, values}, other) => {
-    const vertices = values.length / lanes,
+  /** @type {(first: Lanes, second: Lanes, ids: Readonly<ArrayLike<number | undefined>> | null) => object} - Euclidean distance over all lanes. */
+  static gaps = ({lanes, values}, other, ids) => {
+    const vertices = ids?.length ?? values.length / lanes,
       {maximum, rms} = spread(vertices, at => {
         let sum = Part.limits.none
-        for (let lane = at * lanes; lane < (at + Part.limits.one) * lanes; lane += Part.limits.one) {
+        const vertex = ids?.[at] ?? at
+        for (let lane = vertex * lanes; lane < (vertex + Part.limits.one) * lanes; lane += Part.limits.one) {
           sum += ((values[lane] ?? Number.NaN) - (other.values[lane] ?? Number.NaN)) ** Part.limits.uv
         }
         return sum
       })
     return {maximum, rms, vertices}
   }
-  /** @type {(first: Readonly<ArrayLike<number>>, second: Readonly<ArrayLike<number>>) => object} */
-  static distances = (first, second) => {
+  /** @type {(first: Readonly<ArrayLike<number>>, second: Readonly<ArrayLike<number>>, ids: Readonly<ArrayLike<number | undefined>> | null) => object} */
+  static distances = (first, second, ids) => {
     const from = new Vector3(),
       to = new Vector3(),
-      vertices = first.length / Part.limits.corners,
+      vertices = ids?.length ?? first.length / Part.limits.corners,
       {maximum, rms} = spread(vertices, at =>
         from
-          .fromArray(first, at * Part.limits.corners)
-          .distanceToSquared(to.fromArray(second, at * Part.limits.corners))
+          .fromArray(first, (ids?.[at] ?? at) * Part.limits.corners)
+          .distanceToSquared(to.fromArray(second, (ids?.[at] ?? at) * Part.limits.corners))
       )
     return {maximum, rms, vertices}
   }

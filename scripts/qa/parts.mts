@@ -1,23 +1,14 @@
 // Part workflow check. scripts/qa/parts.sh runs it: once per fixture, then once with the converted packets.
 import {BufferGeometry, Float32BufferAttribute, SphereGeometry} from 'three'
-import {Client} from '@modelcontextprotocol/sdk/client/index.js'
-import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
-import {type Browser, type Page, chromium} from 'playwright-core'
+import type {Client} from '@modelcontextprotocol/sdk/client/index.js'
+import {connectClient, driftScript, editorSession, need, pairingCode} from './editor-mcp.mts'
+import {type Browser, chromium} from 'playwright-core'
 import {createServer} from 'vite'
 import {projects} from '../../services/projects.mjs'
 import {writeGlb} from '../../src/rig/sparse.js'
 import {z} from 'zod'
 
-const layer = z.looseObject({geometry: z.unknown().optional(), id: z.string()}),
-  sentPacket = z.object({items: z.tuple([z.object({geometry: z.unknown()})])}),
-  wardrobe = z.object({items: z.array(layer.readonly()).readonly()}).readonly(),
-  reply = z.object({
-    content: z.array(z.looseObject({text: z.string().optional()})),
-    isError: z.boolean().optional(),
-    structuredContent: z.record(z.string(), z.unknown()).optional()
-  }),
-  chunkSize = 49_152,
-  port = 15_893,
+const port = 15_893,
   mcpPort = 25_867,
   origin = `http://127.0.0.1:${String(port)}`
 
@@ -129,13 +120,6 @@ const rebuild = (text: string): string => {
   return JSON.stringify(packet)
 }
 
-const need = (ok: boolean, what: string): void => {
-  if (!ok) {
-    throw new Error(what)
-  }
-  globalThis.process.stdout.write(`PASS ${what}\n`)
-}
-
 // The part preview: save one face mask assembled, then exploded. parts.sh converts and compares the two.
 const preview = async (browser: Readonly<Pick<Browser, 'newPage'>>, home: string): Promise<void> => {
   const server = await createServer({
@@ -170,50 +154,6 @@ const preview = async (browser: Readonly<Pick<Browser, 'newPage'>>, home: string
   }
 }
 
-// Runs in the editor. Each rigid layer is read in its joint's frame at three moments of the idle routine.
-// The routine draws its own meshes and hides the standing layers, so the frame's preview meshes are read.
-const driftScript = `(async () => {
-  const {motion, runtime, stage, s} = humanoit, update = stage.update, samples = []
-  let frame
-  stage.update = (model, ...rest) => update((frame = model), ...rest)
-  const worn = id => s.wardrobe.items.find(item => item.id === id && item.type === 'projectProp')
-  const read = () => frame.preview.group.children.filter(mesh => worn(mesh.userData.previewGarmentId)).map(mesh => {
-    const item = worn(mesh.userData.previewGarmentId), id = runtime.root.jointNames.indexOf(item.geometry.anchor),
-      spare = () => mesh.position.clone(),
-      joint = spare().fromArray(frame.joints, id * 3).applyMatrix4(stage.figure.group.matrixWorld),
-      turn = stage.figure.group.getWorldQuaternion(mesh.quaternion.clone())
-        .multiply(mesh.quaternion.clone().fromArray(frame.rotations, id * 4)).invert()
-    mesh.updateWorldMatrix(true, false)
-    const points = Array.from({length: mesh.geometry.getAttribute('position').count}, (_, at) =>
-      mesh.getVertexPosition(at, spare()).applyMatrix4(mesh.matrixWorld).sub(joint).applyQuaternion(turn))
-    return {id: item.id, joint, points}
-  })
-  try {
-    await motion.reviewGarments([0, 1.4, 3.6], () => {}, () => samples.push(read()))
-  } finally {
-    stage.update = update
-  }
-  const [first = [], ...later] = samples
-  let drift = 0, travel = 0
-  for (const sample of later) for (const [slot, {joint, points}] of sample.entries()) {
-    travel = Math.max(travel, joint.distanceTo(first[slot].joint))
-    for (const [at, point] of points.entries()) drift = Math.max(drift, point.distanceTo(first[slot].points[at]))
-  }
-  return {drift: drift * 1000, layers: first.length, samples: samples.length, travel: travel * 1000}
-})()`
-
-// Lets the editor in `page` accept one MCP client, and returns the code that client pairs with.
-const pairingCode = async (page: Readonly<Pick<Page, 'evaluate'>>): Promise<string> => {
-  const line = String(
-      await page.evaluate(
-        `humanoit.assistant.enable(true,{port:${String(mcpPort)}},{files:true}),humanoit.assistant.pairingLine()`
-      )
-    ),
-    code = /with code (?<code>[a-f0-9-]+)/u.exec(line)?.groups?.code
-  need(typeof code === 'string', 'the editor offers a pairing code')
-  return code ?? ''
-}
-
 const run = async (packets: readonly string[], home: string): Promise<void> => {
   // Without it the projects plugin would save into your own Projects folder.
   if ((globalThis.process.env['HUMANOIT_PROJECTS'] ?? '') === '') {
@@ -229,69 +169,18 @@ const run = async (packets: readonly string[], home: string): Promise<void> => {
         Object.assign({enforce: 'pre' as const}, projects)
       ],
       server: {port, strictPort: true}
-    }),
-    client = new Client({name: 'parts-qa', version: '1.0.0'})
-  let browser: Browser | undefined
+    })
+  let client: Client | undefined, browser: Browser | undefined
   try {
     browser = await chromium.launch({args: ['--enable-unsafe-swiftshader'], channel: 'msedge'})
     await preview(browser, home)
     await server.listen()
-    const page = await browser.newPage({reducedMotion: 'reduce', serviceWorkers: 'block'}),
-      call = async (
-        name: string,
-        args: Readonly<Record<string, unknown>> = {}
-      ): Promise<Record<string, unknown>> => {
-        const {content, isError, structuredContent} = reply.parse(
-          await client.callTool({arguments: args, name: `humanoit_${name}`})
-        )
-        if (isError === true) {
-          throw new Error(`${name}: ${content[0]?.text ?? ''}`)
-        }
-        return structuredContent ?? {}
-      },
-      worn = async (): Promise<z.infer<typeof wardrobe>> =>
-        wardrobe.parse(JSON.parse(String(await page.evaluate('JSON.stringify(humanoit.s.wardrobe)')))),
-      // The worn layer must hold exactly the mesh that was sent.
-      wears = async (packet: string, id: string): Promise<void> => {
-        const {
-            items: [sent]
-          } = sentPacket.parse(JSON.parse(packet)),
-          layers = await worn(),
-          held = layers.items.find(item => item.id === id)
-        need(
-          JSON.stringify(held?.geometry) === JSON.stringify(sent.geometry),
-          'the layer wears the sent mesh'
-        )
-      },
-      send = async (packet: string, replace?: string): Promise<Record<string, unknown>> => {
-        const data = globalThis.Buffer.from(packet).toString('base64'),
-          {version} = await call('list_outfit')
-        // Chunks must arrive in order, so each one follows the reply to the last.
-        const from = async (offset: number): Promise<Record<string, unknown>> => {
-          const final = offset + chunkSize >= data.length,
-            chunk = {data: data.slice(offset, offset + chunkSize), final, offset},
-            result = await call('import_garment', {
-              chunk,
-              format: 'garment.json',
-              version,
-              ...(typeof replace === 'string' && {replace})
-            })
-          return final ? result : from(offset + chunkSize)
-        }
-        const result = await from(0)
-        await wears(packet, replace ?? z.string().parse(result['added']))
-        return result
-      }
+    const page = await browser.newPage({reducedMotion: 'reduce', serviceWorkers: 'block'})
     await page.goto(`${origin}/editor?qa=1&preset=asian&motion=off`, {timeout: 120_000})
     await page.waitForFunction('window.humanoit && !humanoit.loading', null, {timeout: 120_000})
-    await client.connect(
-      new StdioClientTransport({
-        args: ['mcp/server.mjs', origin],
-        command: globalThis.process.execPath,
-        env: {HOME: home, LOCALAPPDATA: home, USERPROFILE: home, XDG_CONFIG_HOME: home}
-      })
-    )
-    await call('pair', {code: await pairingCode(page), port: mcpPort})
+    client = await connectClient(origin, home)
+    const {call, send, worn} = editorSession(page, client)
+    await call('pair', {code: await pairingCode(page, mcpPort), port: mcpPort})
     await send(headpiece)
     const {added} = await send(short),
       bar = z.string().parse(added),
@@ -344,7 +233,7 @@ const run = async (packets: readonly string[], home: string): Promise<void> => {
     await call('open_project', {name: copy.file})
     need(JSON.stringify(await worn()) === saved, 'the copy reopens from disk with the joined layer')
   } finally {
-    await client.close()
+    await client?.close()
     await browser?.close()
     await server.close()
   }

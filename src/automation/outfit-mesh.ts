@@ -1,4 +1,5 @@
-import {PartReplacementError, replacementLayer} from '../clothing/project-parts.ts'
+import {Object3D} from 'three'
+import {PartReplacementError, replacementLayer, requireReplaceable} from '../clothing/project-parts.ts'
 import {CommandError} from './errors.js'
 import OutfitEdit from './outfit-edit.ts'
 import {commands} from './garment-import-protocol.js'
@@ -15,9 +16,15 @@ type Upload = Readonly<{
 }>
 type MapUpload = Omit<Upload, 'chunk'> & Readonly<{chunk: Upload['chunk'] | undefined}>
 type Source = Readonly<Record<'origin' | 's', unknown>>
-type Held = Readonly<{grant: unknown; previous: Layer; version: unknown}>
+type Held = Readonly<{abort: (() => void) | undefined; grant: unknown; previous: Layer; version: unknown}>
 type Receipt = Readonly<{added?: unknown; id?: unknown; previous?: Layer}>
 type Imported = Readonly<{added?: Layer; receipt: Receipt; wardrobe: unknown}>
+type SceneNode = Readonly<{
+  children: readonly SceneNode[]
+  isMesh?: boolean
+  userData: Readonly<Record<string, unknown>>
+  visible: boolean
+}>
 
 // Reopening a project can rebuild a layer with its fields in another order. That is not a change.
 const byKey = (_key: string, value: unknown): unknown => {
@@ -27,6 +34,38 @@ const byKey = (_key: string, value: unknown): unknown => {
   const keys = Object.keys(value)
   keys.sort()
   return Object.fromEntries(keys.map((key: string) => [key, Reflect.get(value, key) as unknown]))
+}
+
+// Match inspect_geometry's numeric child paths, without reading any mesh buffers.
+function visibleComponentPaths(root: SceneNode, id: string): readonly string[] | undefined {
+  const components: string[] = []
+  const bounded = 256
+  const collect = (node: SceneNode, path: string): boolean => {
+    if (!node.visible) {
+      return true
+    }
+    if (path.length > bounded) {
+      return false
+    }
+    if (node.isMesh === true) {
+      if (components.length >= bounded) {
+        return false
+      }
+      components.push(path)
+    }
+    return node.children.every((child, index) => collect(child, `${path}/${String(index)}`))
+  }
+  const complete = root.children.every((layer, index) => {
+    const owner: unknown = layer.userData.ultrahumanGarment
+    return (
+      typeof owner !== 'object' ||
+      owner === null ||
+      !('id' in owner) ||
+      owner.id !== id ||
+      collect(layer, `figure/${String(index)}`)
+    )
+  })
+  return complete ? components : undefined
 }
 
 // Identity and selection of one worn project mesh, on top of the guarded outfit transaction.
@@ -75,7 +114,7 @@ export default class OutfitMesh extends OutfitEdit {
     if (format !== 'garment.json') {
       throw new CommandError('Replace a worn layer only with a .garment.json.')
     }
-    OutfitMesh.#open(editor).mesh(replace)
+    OutfitMesh.#open(editor).#replacementTarget(replace)
     return {chunk, format, id: replace, region, version}
   }
 
@@ -108,7 +147,7 @@ export default class OutfitMesh extends OutfitEdit {
       return staged
     }
     const mesh = OutfitMesh.#open(editor),
-      previous = mesh.mesh(args.replace)
+      previous = mesh.#replacementTarget(args.replace)
     try {
       const wardrobe = mesh.#swapped(replacementLayer(previous, staged.added))
       return {receipt: {previous}, wardrobe}
@@ -120,6 +159,33 @@ export default class OutfitMesh extends OutfitEdit {
     }
   }
 
+  // Delete the copy and detach its grant callback on every terminal path.
+  static #release(context: Readonly<object>): void {
+    const held = OutfitMesh.#held.get(context)
+    OutfitMesh.#held.delete(context)
+    if (held?.grant instanceof globalThis.AbortSignal && held.abort !== undefined) {
+      held.grant.removeEventListener('abort', held.abort)
+    }
+  }
+
+  /*
+   * A live grant must not hold the editor itself alive. The callback identifies only
+   * this receipt; a late callback from an older replacement cannot clear its successor.
+   */
+  static #watch(context: Readonly<object>, grant: unknown): (() => void) | undefined {
+    if (!(grant instanceof globalThis.AbortSignal)) {
+      return undefined
+    }
+    const editor = new WeakRef(context),
+      abort = (): void => {
+        const live = editor.deref()
+        if (live !== undefined && OutfitMesh.#held.get(live)?.abort === abort) {
+          OutfitMesh.#release(live)
+        }
+      }
+    grant.addEventListener('abort', abort, {once: true})
+    return abort
+  }
   // After the commit, keep a private copy of a replaced layer. It never goes to the client.
   public static record(
     session: Readonly<{editor: unknown; grant: unknown}>,
@@ -130,11 +196,22 @@ export default class OutfitMesh extends OutfitEdit {
     if (!previous) {
       return Object.assign(receipt, {version})
     }
-    OutfitMesh.#held.set(OutfitMesh.#open(session.editor).context, {
-      grant: session.grant,
-      previous: globalThis.structuredClone(previous),
+    const {grant} = session,
+      {context} = OutfitMesh.#open(session.editor)
+    if (grant instanceof globalThis.AbortSignal && grant.aborted) {
+      return {id: previous.id, version}
+    }
+    OutfitMesh.#release(context)
+    const copy = globalThis.structuredClone(previous)
+    OutfitMesh.#held.set(context, {
+      abort: OutfitMesh.#watch(context, grant),
+      grant,
+      previous: copy,
       version
     })
+    if (grant instanceof globalThis.AbortSignal && grant.aborted) {
+      OutfitMesh.#release(context)
+    }
     return {id: previous.id, version}
   }
 
@@ -172,14 +249,34 @@ export default class OutfitMesh extends OutfitEdit {
   public restore(args: Readonly<{id: string; version: string}>, live: unknown): void {
     this.check(live, args.version)
     const {state} = this,
-      proposal = this.#swapped(this.#restorable(args.id, args.version))
+      previous = this.#restorable(args.id, args.version)
+    this.#replacementTarget(args.id)
+    this.#requireReplaceable({items: [previous]}, args.id)
+    const proposal = this.#swapped(previous)
     this.commit(() => {
       state.wardrobe = proposal
       if (proposal.selected === args.id) {
         this.reveal()
       }
     }, proposal)
-    OutfitMesh.#held.delete(this.context)
+    OutfitMesh.#release(this.context)
+  }
+
+  #requireReplaceable(wardrobe: unknown, id: string): void {
+    try {
+      requireReplaceable(wardrobe, id)
+    } catch (error) {
+      if (error instanceof PartReplacementError) {
+        throw new CommandError(error.message)
+      }
+      throw error
+    }
+  }
+
+  #replacementTarget(id: string): Layer {
+    const layer = this.mesh(id)
+    this.#requireReplaceable(this.state.wardrobe, id)
+    return layer
   }
 
   // Only a worn project mesh can be identified, selected, renamed or replaced.
@@ -214,6 +311,41 @@ export default class OutfitMesh extends OutfitEdit {
       result.name = name
     }
     return result
+  }
+
+  /**
+   * Resolve the worn ID to inspect_geometry's transient scene paths. The native layer root,
+   * not its name or its order in the wardrobe, owns the displayed meshes.
+   * The caller supplies the last outfit version. An empty list carries an unavailable reason.
+   */
+  public resolveComponents(
+    args: Readonly<{id: string; version: string}>,
+    live: unknown
+  ): Readonly<{id: string; version: string; components: readonly string[]; unavailable?: string}> {
+    if (args.version !== live) {
+      throw new CommandError('Outfit changed. Read humanoit_list_outfit again.')
+    }
+    const {id, visible} = this.mesh(args.id),
+      {stage} = this.context,
+      figure = typeof stage === 'object' && stage !== null && 'figure' in stage ? stage.figure : undefined,
+      root = typeof figure === 'object' && figure !== null && 'group' in figure ? figure.group : undefined,
+      result = {id, version: args.version, components: []}
+    // Hidden layers can keep their last fitted group even after the saved geometry changes.
+    // Do not report that cached representation as the current worn layer.
+    if (!visible || this.state.look.clothing === false) {
+      return {...result, unavailable: 'The worn layer is hidden. Show it and wait for the live geometry.'}
+    }
+    if (this.busy || !(root instanceof Object3D) || !root.visible) {
+      return {...result, unavailable: 'Stop motion and wait for the live outfit.'}
+    }
+    const paths = visibleComponentPaths(root, id)
+    if (paths === undefined) {
+      return {...result, components: [], unavailable: 'Live component list exceeds the inspection limit.'}
+    }
+    if (paths.length === 0) {
+      return {...result, unavailable: 'No live geometry for this worn layer.'}
+    }
+    return {...result, components: paths}
   }
 
   // One SHA-256 for each layer, outermost first, to show which layers an edit changed.

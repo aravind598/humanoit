@@ -1,11 +1,12 @@
-import {addGarment, createWardrobe} from '../../src/clothing/wardrobe.js'
+import {addGarment, createWardrobe, packWardrobe} from '../../src/clothing/wardrobe.js'
 import {budget, readStaticPart, splitFaces} from './part-source.ts'
 import {readFile, realpath, stat, writeFile} from 'node:fs/promises'
 import {Box3, Color} from 'three'
 import {checkWardrobeSize} from '../../src/clothing/wardrobe-size.js'
 import {evidenceFolder} from '../trial-review.mjs'
-import {findIslands} from './part-islands.ts'
-import {joinParts} from './part-join.ts'
+import {surfaceIslands} from './part-islands.ts'
+import {joinSmooth} from './part-seam.ts'
+import type {Mesh} from './part-join.ts'
 import {linearPng} from '../../src/platform/linear-png.js'
 import path from 'node:path'
 import {proposeFaces} from './part-rule.ts'
@@ -44,7 +45,7 @@ const bounds = {
   },
   checkout = path.join(import.meta.dirname, '../..'),
   usage =
-    'Use: source.glb COMPONENT_ID PART_ID to list islands, source.glb COMPONENT_ID PART_OR_ISLAND_ID joint|garment "Label" new.garment.json [mask.json selected|rest], source.glb COMPONENT_ID PART_ID propose RULE_JSON new.mask.json, or rest.garment.json join part.garment.json joint|garment "Label" new.garment.json [whole-before-split.garment.json]. Add --shrink to shrink an oversized texture on export.',
+    'Use: source.glb COMPONENT_ID PART_ID to list islands, source.glb COMPONENT_ID PART_OR_ISLAND_ID joint|garment "Label" new.garment.json [mask.json selected|rest], source.glb COMPONENT_ID PART_ID propose RULE_JSON new.mask.json, or rest.garment.json join part.garment.json joint|garment "Label" new.garment.json [whole-before-split.garment.json]. Add --shrink to shrink an oversized texture on export, --join-edges to a listing to join faces that share an edge position, or --smooth-seam to a join to shade across the cut.',
   command = z.tuple(
     [
       z.string(),
@@ -226,16 +227,24 @@ const bounds = {
     for (let at = 0; at < texels.length; at += 1) {
       const lane = at % lanes.xyz,
         column = Math.floor(at / lanes.xyz) % across,
-        row = Math.floor(at / lanes.xyz / across)
-      let count = 0,
-        sum = 0
-      for (let y = Math.floor((row * height) / down); y < ((row + 1) * height) / down; y += 1) {
-        for (let x = Math.floor((column * width) / across); x < ((column + 1) * width) / across; x += 1) {
-          sum += Number(data[(y * width + x) * lanes.rgba + lane])
-          count += 1
+        row = Math.floor(at / lanes.xyz / across),
+        left = column * width,
+        right = (column + 1) * width,
+        top = row * height,
+        bottom = (row + 1) * height
+      let sum = 0
+      /*
+       * Scale each axis by the output size so overlap lengths are exact integers.
+       * Every output texel then covers width * height units, including edge slivers.
+       */
+      for (let y = Math.floor(top / down); y * down < bottom; y += 1) {
+        const coveredHeight = Math.min(bottom, (y + 1) * down) - Math.max(top, y * down)
+        for (let x = Math.floor(left / across); x * across < right; x += 1) {
+          const coveredWidth = Math.min(right, (x + 1) * across) - Math.max(left, x * across)
+          sum += Number(data[(y * width + x) * lanes.rgba + lane]) * coveredWidth * coveredHeight
         }
       }
-      texels[at] = Math.round(sum / count)
+      texels[at] = Math.round(sum / (width * height))
     }
     return {
       note: `Texture saved as PNG at ${[across, down].join(' x ')} px, was ${[width, height].join(' x ')}.\n`,
@@ -279,8 +288,50 @@ const bounds = {
     })
     return checkWardrobeSize(wardrobe).bytes
   },
+  // The two sides of one face set share a hash. The ID fits the native 40-character region limit.
+  hash = async (faces: readonly number[]): Promise<string> => {
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', globalThis.Buffer.from(String(faces)))
+    return globalThis.Buffer.from(digest).toString('hex').slice(bounds.start, bounds.tag)
+  },
+  /**
+   * @param {string} owner - Part ID.
+   * @param {object} surface - Positions and source-order corners of the part.
+   * @returns {object} Each island, named like the mask that selects it, and what to say about a join by
+   *   position. A part in one piece keeps its own ID.
+   */
+  listIslands = async (
+    owner: string,
+    surface: Parameters<typeof surfaceIslands>[0]
+  ): Promise<
+    Readonly<{islands: readonly Readonly<{faces: readonly number[]; id: string}>[]; note: string}>
+  > => {
+    const {byPosition, islands} = surfaceIslands(surface),
+      named = await Promise.all(
+        islands.map(async faces => ({
+          faces,
+          id: islands.length === 1 ? owner : `${owner}-m${await hash(faces)}`
+        }))
+      ),
+      reason = surface.joinEdges === true ? '' : 'More than 1,000 islands by vertex index. ',
+      joined = `${reason}Faces that share an edge position were joined.\n`
+    return {islands: named, note: byPosition ? joined : ''}
+  },
+  // Today's islands come first, so their IDs resolve as before. Then those that --join-edges lists.
+  findIsland = async (
+    wanted: string,
+    surface: Parameters<typeof surfaceIslands>[0]
+  ): Promise<Readonly<{faces: readonly number[] | undefined; note: string}>> => {
+    const [owner = wanted] = wanted.split('-m'),
+      today = await listIslands(owner, surface),
+      {islands, note} = today.islands.some(island => island.id === wanted)
+        ? today
+        : await listIslands(owner, {...surface, joinEdges: true})
+    return {faces: islands.find(island => island.id === wanted)?.faces, note}
+  },
   typed = globalThis.process.argv.slice(bounds.arguments),
-  words = typed.filter(word => word !== '--shrink'),
+  flags = new Set(['--shrink', '--join-edges', ...(typed.includes('join') ? ['--smooth-seam'] : [])]),
+  words = typed.filter(word => !flags.has(word)),
+  joinEdges = typed.includes('--join-edges'),
   // When proposing, the label slot holds the rule and the output slot the new mask.
   [source, id, partId, joint, label, output, maskFile, side] = (
     words[bounds.verb] === 'propose' ? proposal : command
@@ -299,6 +350,12 @@ if (typeof output === 'string' && path.basename(output).includes(':')) {
 }
 // The real path, so a link cannot lead into a checkout.
 await evidenceFolder(path.dirname(resolvedSource), checkout)
+// A joint is given for an export, a join and a proposal, so only a listing has none.
+if (joinEdges && typeof joint === 'string') {
+  throw new TypeError(
+    'Use --join-edges only to list islands. An island ID from that list exports without it.'
+  )
+}
 
 const convert = async (): Promise<Result> => {
   fileSize.parse(await stat(resolvedSource))
@@ -310,22 +367,6 @@ const convert = async (): Promise<Result> => {
 
   const read = readStaticPart(await readFile(resolvedSource), {id, partId: owner}),
     triangles = [...read.triangles],
-    // The two sides of one face set share a hash. The ID fits the native 40-character region limit.
-    hash = async (faces: readonly number[]): Promise<string> => {
-      const digest = await globalThis.crypto.subtle.digest('SHA-256', globalThis.Buffer.from(String(faces)))
-      return globalThis.Buffer.from(digest).toString('hex').slice(bounds.start, bounds.tag)
-    },
-    // An island is named like the mask that selects it. A part in one piece keeps its own ID.
-    listIslands = async (): Promise<readonly Readonly<{faces: readonly number[]; id: string}>[]> => {
-      const islands = findIslands(triangles),
-        named = await Promise.all(
-          islands.map(async faces => ({
-            faces,
-            id: islands.length === 1 ? owner : `${owner}-m${await hash(faces)}`
-          }))
-        )
-      return named
-    },
     worldBounds = (faces: readonly number[]): readonly (readonly number[])[] => {
       const corners = faces.flatMap(face =>
           triangles.slice(face * lanes.triangle, (face + 1) * lanes.triangle)
@@ -339,11 +380,14 @@ const convert = async (): Promise<Result> => {
     }
 
   let maskText: string | null = null,
+    note = '',
     region = partId,
     report = '',
     surface: Surface = read
   if (typeof output !== 'string') {
-    for (const {faces, id: island} of await listIslands()) {
+    const listed = await listIslands(owner, {joinEdges, positions: read.positions, triangles})
+    ;({note} = listed)
+    for (const {faces, id: island} of listed.islands) {
       report += `${JSON.stringify({id: island, triangles: faces.length, worldBounds: worldBounds(faces)})}\n`
     }
   }
@@ -358,11 +402,12 @@ const convert = async (): Promise<Result> => {
     maskSize.parse(await stat(resolvedMask))
     maskText = await readFile(resolvedMask, 'utf8')
   } else if (owner !== partId) {
-    const chosen = (await listIslands()).find(island => island.id === partId)
-    if (!chosen) {
+    const found = await findIsland(partId, {positions: read.positions, triangles})
+    ;({note} = found)
+    if (!found.faces) {
       throw new Error('Unknown island. List the islands of this part again.')
     }
-    maskText = JSON.stringify({faces: chosen.faces, id: owner})
+    maskText = JSON.stringify({faces: found.faces, id: owner})
   }
   if (joint === 'propose') {
     const rule: unknown = JSON.parse(String(label)),
@@ -396,13 +441,12 @@ const convert = async (): Promise<Result> => {
     if (joint === 'propose') {
       return {bytes: String(maskText), report}
     }
-    let note = ''
     if (surface.texture?.oversized) {
-      if (typed.length === words.length) {
+      if (!typed.includes('--shrink')) {
         throw new Error('The texture exceeds 512 px per side or 1.1 MB. Resize it or add --shrink.')
       }
       const smaller = await shrink(surface.texture)
-      ;({note} = smaller)
+      note += smaller.note
       surface = {...surface, texture: smaller.texture}
     }
     const bytes = packet(surface, {joint, label, region})
@@ -412,8 +456,49 @@ const convert = async (): Promise<Result> => {
     }
     return {bytes, note, report}
   }
-  return {bytes: null, report}
+  return {bytes: null, note, report}
 }
+// A join only runs in this CLI process. Keep the decoder out of the editor and unpainted joins.
+const checkTextures = async (items: readonly Mesh[]): Promise<void> => {
+  const maps = new Set<string>()
+  for (const item of items) {
+    // Packing separately keeps each input's byte budget independent. Decode shared maps just once.
+    const active: readonly string[] = packWardrobe({items: [item]})?.maps ?? []
+    for (const uri of active) {
+      maps.add(uri)
+    }
+  }
+  if (maps.size === 0) {
+    return
+  }
+  const {default: sharp} = await import('sharp').catch(() => {
+    throw new Error('Run npm ci with the optional packages for this platform before joining painted meshes.')
+  })
+  sharp.block({operation: ['VipsForeignLoad']})
+  sharp.unblock({
+    operation: ['VipsForeignLoadJpegBuffer', 'VipsForeignLoadPngBuffer', 'VipsForeignLoadWebpBuffer']
+  })
+  const checkMap = async (uri: string): Promise<void> => {
+    const [header, encoded = ''] = uri.split(',')
+    try {
+      const bytes = globalThis.Buffer.from(globalThis.atob(encoded), 'latin1')
+      const image = sharp(bytes, {failOn: 'warning', limitInputPixels: budget.texturePixels ** 2})
+      const {format} = await image.metadata()
+      if (header !== `data:image/${format};base64`) {
+        throw new TypeError('Wrong texture format.')
+      }
+      await image.raw().toBuffer()
+    } catch {
+      throw new Error('Check the damaged or unsupported texture and retry with a PNG, JPEG or WebP image.')
+    }
+  }
+  // Keep just one decode in flight, even if the packets contain many different images.
+  await [...maps].reduce(async (previous: Readonly<Promise<void>>, uri: string) => {
+    await previous
+    await checkMap(uri)
+  }, Promise.resolve())
+}
+
 const readPacket = async (file: string): ReturnType<typeof readMesh> => {
     // The real path, so a link cannot lead into a checkout.
     const resolved = await realpath(file)
@@ -440,12 +525,13 @@ const readPacket = async (file: string): ReturnType<typeof readMesh> => {
       throw new TypeError(usage)
     }
     const [rest, part, whole] = await Promise.all([
-        readPacket(source),
-        readPacket(partId),
-        typeof maskFile === 'string' ? readPacket(maskFile) : undefined
-      ]),
-      {bytes, openEdges} = joinParts({joint, part, rest, whole}, label)
-    return {bytes, report: `${JSON.stringify({openEdges})}\n`}
+      readPacket(source),
+      readPacket(partId),
+      typeof maskFile === 'string' ? readPacket(maskFile) : undefined
+    ])
+    const joined = joinSmooth({joint, part, rest, whole}, label, typed.includes('--smooth-seam'))
+    await checkTextures(whole ? [rest, part, whole] : [rest, part])
+    return joined
   }
 
 const result = await (id === 'join' ? joinPackets() : convert())

@@ -74,7 +74,7 @@ export function webServer(download,coffeeOptions,usageOptions,previous){
         'Content-Length':meta.size,
         'Cache-Control':key.startsWith('assets/')?'public, max-age=31536000, immutable':'no-cache',
         'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
-        'Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; connect-src 'self' data: blob: http://127.0.0.1:5868 ws://127.0.0.1:5867 ws://127.0.0.1:15867 ws://127.0.0.1:25867"
+        'Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; connect-src 'self' data: blob: http://127.0.0.1:5868 ws://127.0.0.1:5867 ws://127.0.0.1:15867 ws://127.0.0.1:25867 ws://127.0.0.1:16867 ws://127.0.0.1:17867 ws://127.0.0.1:18867 ws://127.0.0.1:19867 ws://127.0.0.1:20867 ws://127.0.0.1:21867 ws://127.0.0.1:22867 ws://127.0.0.1:23867 ws://127.0.0.1:24867 ws://127.0.0.1:26867"
       })
       if(req.method==='HEAD')return res.end()
       await pipeline(createReadStream(file),res)

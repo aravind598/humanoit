@@ -5,11 +5,11 @@ import {MeshBVH} from 'three-mesh-bvh'
 import {z} from 'zod'
 
 /**
- * @typedef {Readonly<{creaseDegrees?: number, material?: number, near?: Readonly<{point: readonly [number, number, number], radius: number}>, vertex?: number}>} Filter
- * @typedef {readonly Readonly<{start: number, count: number, materialIndex?: number}>[]} Groups
+ * @typedef {Readonly<{creaseDegrees?: number | undefined, material?: number | undefined, near?: Readonly<{point: readonly [number, number, number], radius: number}> | undefined, vertex?: number | undefined}>} Filter
+ * @typedef {readonly Readonly<{start: number, count: number, materialIndex?: number | undefined}>[]} Groups
  * @typedef {Unavailable | {matches: number, examples: readonly Readonly<{face: number, vertices: readonly number[]}>[], faces: readonly number[]}} Selection
  * @typedef {Unavailable | {estimatedSquareMetres: number, totalSquareMetres: number, samples: number, faces: readonly number[]}} InsideArea
- * @typedef {Readonly<{world: ArrayLike<number>, index?: ArrayLike<number> | null, groups?: Groups}>} Surface - `world` is a Float32Array or Float64Array of XYZ world positions in metres. `index` lists integer triangle corners. `groups` are three.js geometry groups, counted in corners.
+ * @typedef {Readonly<{world: ArrayLike<number>, index?: ArrayLike<number> | null | undefined, groups?: Groups | undefined}>} Surface - `world` is a Float32Array or Float64Array of XYZ world positions in metres. `index` lists integer triangle corners. `groups` are three.js geometry groups, counted in corners.
  * @typedef {{unavailable: string}} Unavailable
  * @typedef {Readonly<Record<string, number>>} Topology
  * @typedef {Readonly<{face: number, vertices: readonly number[], measuredEdges: number, crease?: Readonly<{degrees: number, neighbor: number}>}>} Face

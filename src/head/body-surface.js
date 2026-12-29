@@ -24,3 +24,22 @@ export function bodySurface(points,anchor,collar=true){
   out.set(points.subarray(3*HEAD),j)
   return out
 }
+
+/**
+ * Sand follows the body and collar, not the unrelated portrait. Use template
+ * classification so a real body or neck pose remains observable without
+ * allocating a filtered buffer for each frame.
+ * @param {unknown} body
+ * @param {unknown} item
+ * @param {unknown} points
+ */
+export function sandMovementFilter(body,item,points){
+  if(typeof body!=='object'||body===null||!('engine' in body)||body.engine!=='epic'||
+      !('anchor' in body)||!(body.anchor instanceof Float32Array)||typeof item!=='object'||item===null||
+      !('type' in item)||(item.type!=='sandTop'&&item.type!=='sandShorts')||!(points instanceof Float32Array)||
+      points.length!==body.anchor.length||points.length<=HEAD*3){
+    return undefined
+  }
+  const anchor=body.anchor
+  return (/** @type {number} */ index)=>index>=HEAD*3||!portraitVertex(anchor,Math.floor(index/3))
+}

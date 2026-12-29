@@ -4,11 +4,11 @@ import {z} from 'zod'
 
 /**
  * @typedef {Readonly<{clip: number, time: number}>} Instant - Zero-based clip and seconds of a sampled report.
- * @typedef {Readonly<{exceeded?: boolean | null, faces?: readonly number[], joints?: readonly object[], limit?: number | readonly number[], lowerBound?: boolean, materials?: readonly object[], observed?: number, pairs?: ReadonlyArray<readonly number[]>, vertices?: readonly number[]}>} Result - No `observed` means unknown.
+ * @typedef {Readonly<{exceeded?: boolean | null, faces?: readonly number[] | undefined, joints?: readonly object[], limit?: number | readonly number[], lowerBound?: boolean, materials?: readonly object[], observed?: number, pairs?: ReadonlyArray<readonly number[]>, vertices?: readonly number[]}>} Result - No `observed` means unknown.
  * @typedef {Extract<NonNullable<z.infer<typeof Component.row>['audit']>, {layout: string}>} Audit
  * @typedef {z.infer<typeof Component.code>} Code
  * @typedef {Readonly<(typeof table)[Code] & {code: Code, component: string, faces: readonly number[], lowerBound: boolean, materials: readonly object[], observed: number, pairs: ReadonlyArray<readonly number[]>, request: number, vertices: readonly number[], limit?: number | readonly number[], joints?: readonly object[]}>} Finding
- * @typedef {Readonly<{codes: readonly Code[], id: string, partId?: string, revision?: string, scope?: Readonly<{against: string | null, zone: string | null, animation?: Instant, limits?: Readonly<object>}>, source: 'glb' | 'editor', unknown: readonly Code[]}>} Measured
+ * @typedef {Readonly<{codes: readonly Code[], id: string, partId?: string, revision?: string, scope?: Readonly<{against: string | null, zone: string | null, animation?: Instant | undefined, limits?: Readonly<object> | undefined}> | undefined, source: 'glb' | 'editor', unknown: readonly Code[]}>} Measured
  * @typedef {Readonly<{component: Measured | Readonly<{id?: string, unavailable: string}>, findings: readonly Finding[]}>} Summary
  */
 

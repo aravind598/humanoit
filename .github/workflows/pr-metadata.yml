@@ -59,10 +59,46 @@ jobs:
           if "pull_request" in issue or any(label["name"] in ("duplicate", "investigation") for label in issue["labels"]):
               raise SystemExit("Reference the original issue, not a PR, duplicate or investigation.")
 
+          # The changed paths, never the author's description, decide how much the PR must record.
+          head = pr["head"]["sha"]
+          repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
+
+          def raw(path):
+              return subprocess.check_output(["gh", "api", "-H", "Accept: application/vnd.github.raw+json",
+                                              f"{repo}/contents/{path}?ref={head}"], text=True)
+
+          pages = json.loads(subprocess.check_output(
+              ["gh", "api", "--paginate", "--slurp", f"{repo}/pulls/{pr['number']}/files?per_page=100"]))
+          changed = [file for page in pages for file in page]
+          base_file = "scripts/qa/language/upstream-base.txt"
+          # Older branches lack the upstream pointer. Syncs and pre-rule PRs need no upstream list.
+          listed = (pr["created_at"] >= "2026-12-28T04:00:00Z"
+                    and base_file not in (file["filename"] for file in changed))
+          upstream = {}
+          if listed:
+              base = raw(base_file).strip()
+              tree = json.loads(subprocess.check_output(["gh", "api", f"{repo}/git/trees/{base}?recursive=1"]))
+              if tree["truncated"]:
+                  raise SystemExit("The upstream file list is truncated.")
+              upstream = {entry["path"]: entry["sha"] for entry in tree["tree"] if entry["type"] == "blob"}
+
+          # An allow-list: agent rule files, tool configs and assets must not pass as tests or docs.
+          light_path = r"docs/[a-z0-9-]+\.md|tests/(?:[a-z0-9-]+/)+[a-z0-9-]+(?:\.test|\.page)?\.(?:mjs|ts)"
+          # These record review rules or test a gate.
+          gates = ("docs/fork-compatibility.md", "docs/lint-exceptions.md", "tests/platform/fork-compat.test.mjs")
+
+          # Light: only adds or edits the fork's own tests and documentation. Anything else is full.
+          light = listed and pr["base"]["ref"] == "main" and len(changed) == pr["changed_files"] and all(
+              file["status"] in ("added", "modified") and file["filename"] not in upstream
+              and file["filename"] not in gates and re.fullmatch(light_path, file["filename"])
+              for file in changed)
+
           sections = {}
           impact = "Change impact and upstream compatibility"
           required = ("What changed and why?", "How did you test it?", "Assets and compatibility",
                       impact, "Review gate")
+          if light:
+              required = required[:2]
           for block in re.split(r"(?m)^## ", tracking.sub("", body))[1:]:
               heading, _, text = block.partition("\n")
               heading = heading.strip()
@@ -73,71 +109,55 @@ jobs:
               if not sections.get(heading):
                   raise SystemExit(f"Complete the section: {heading}")
 
-          # Do not mistake Markdown punctuation or a bare N/A for evidence.
-          if not any(char.isalnum() for char in sections[impact]):
-              raise SystemExit("Describe the change impact.")
-          for line in sections[impact].splitlines():
-              if re.search(r"(?i)(?:^|[\W_])(?:n(?:\s*/\s*)?a|not\s+applicable)[\W_]*$", line):
-                  raise SystemExit("Explain why the change impact check is inapplicable.")
+          if not light:
+              # Do not mistake Markdown punctuation or a bare N/A for evidence.
+              if not any(char.isalnum() for char in sections[impact]):
+                  raise SystemExit("Describe the change impact.")
+              for line in sections[impact].splitlines():
+                  if re.search(r"(?i)(?:^|[\W_])(?:n(?:\s*/\s*)?a|not\s+applicable)[\W_]*$", line):
+                      raise SystemExit("Explain why the change impact check is inapplicable.")
 
-          # A checkbox records assessment. Reviewers still verify every claim.
-          gate = sections["Review gate"]
-          items = ("Value", "Criteria", "Reuse", "Isolation", "Proof", "Fit", "Cost", "Integrity", "Strong typing")
-          rows = re.findall(r"(?m)^- \[.\] [0-9]+\..*$", gate)
-          if len(rows) != len(items):
-              raise SystemExit("Record exactly one numbered decision per item.")
-          blocked = []
-          for number, (item, line) in enumerate(zip(items, rows), 1):
-              row = rf"^- \[[xX]\] {number}\. \*\*{item}\*\* [—-] (GO|NO-GO|N/A) \S.*$"
-              decision = re.fullmatch(row, line)
-              if not decision:
-                  raise SystemExit(f"Record one decision with evidence for {item}.")
-              if decision[1] == "NO-GO":
-                  blocked.append(item)
-          if blocked:
-              raise SystemExit("Review blocked: " + ", ".join(blocked))
+              # A checkbox records assessment. Reviewers still verify every claim.
+              gate = sections["Review gate"]
+              items = ("Value", "Criteria", "Reuse", "Isolation", "Proof", "Fit", "Cost", "Integrity", "Strong typing")
+              rows = re.findall(r"(?m)^- \[.\] [0-9]+\..*$", gate)
+              if len(rows) != len(items):
+                  raise SystemExit("Record exactly one numbered decision per item.")
+              blocked = []
+              for number, (item, line) in enumerate(zip(items, rows), 1):
+                  row = rf"^- \[[xX]\] {number}\. \*\*{item}\*\* [—-] (GO|NO-GO|N/A) \S.*$"
+                  decision = re.fullmatch(row, line)
+                  if not decision:
+                      raise SystemExit(f"Record one decision with evidence for {item}.")
+                  if decision[1] == "NO-GO":
+                      blocked.append(item)
+              if blocked:
+                  raise SystemExit("Review blocked: " + ", ".join(blocked))
 
-          # Self-reported skill use. PRs opened before this rule are left alone.
-          if pr["created_at"] >= "2026-12-28T02:00:00Z":
-              value = r"[^<.\s][^<]*?"
-              used = (rf"(?m)^Skills: first gate run: {value}\. strict-typescript: {value}\. "
-                      rf"ponytail: {value}\. Others: {value}\.$")
-              if not re.search(used, body):
-                  raise SystemExit("Fill in the Skills line from the PR template.")
+              # Self-reported skill use. PRs opened before this rule are left alone.
+              if pr["created_at"] >= "2026-12-28T02:00:00Z":
+                  value = r"[^<.\s][^<]*?"
+                  used = (rf"(?m)^Skills: first gate run: {value}\. strict-typescript: {value}\. "
+                          rf"ponytail: {value}\. Others: {value}\.$")
+                  if not re.search(used, body):
+                      raise SystemExit("Fill in the Skills line from the PR template.")
           if pr["additions"] + pr["deletions"] > 500:
               print("::warning::Over 500 changed lines. See the review budget in docs/fork-compatibility.md.")
 
           # A changed, moved or deleted upstream file needs its row in the local changes list.
           # Upstream syncs are exempt, and PRs opened before this rule are left alone.
-          head = pr["head"]["sha"]
-          repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
-
-          def raw(path):
-              return subprocess.check_output(["gh", "api", "-H", "Accept: application/vnd.github.raw+json",
-                                              f"{repo}/contents/{path}?ref={head}"], text=True)
-
-          if pr["created_at"] >= "2026-12-28T04:00:00Z":
-              pages = json.loads(subprocess.check_output(
-                  ["gh", "api", "--paginate", "--slurp", f"{repo}/pulls/{pr['number']}/files?per_page=100"]))
-              changed = [file for page in pages for file in page]
-              base_file = "scripts/qa/language/upstream-base.txt"
-              if base_file not in (file["filename"] for file in changed):
-                  base = raw(base_file).strip()
-                  tree = json.loads(subprocess.check_output(["gh", "api", f"{repo}/git/trees/{base}?recursive=1"]))
-                  if tree["truncated"]:
-                      raise SystemExit("The upstream file list is truncated.")
-                  upstream = {entry["path"]: entry["sha"] for entry in tree["tree"] if entry["type"] == "blob"}
-                  rows = raw("docs/fork-compatibility.md").partition("## Local changes to upstream files")[2]
-                  rows = rows.partition("\n## ")[0]
-                  touched = (file.get("previous_filename", file["filename"])
-                             for file in changed if file["status"] not in ("added", "copied")
-                             # Restoring a file to its upstream content needs no row.
-                             and not (file["status"] == "modified"
-                                      and file["sha"] == upstream.get(file["filename"])))
-                  missing = [path for path in touched if path in upstream and f"`{path}`" not in rows]
-                  if missing:
-                      raise SystemExit("Add a row under 'Local changes to upstream files' for: "
-                                       + ", ".join(missing))
+          if listed:
+              rows = raw("docs/fork-compatibility.md").partition("## Local changes to upstream files")[2]
+              rows = rows.partition("\n## ")[0]
+              touched = (file.get("previous_filename", file["filename"])
+                         for file in changed if file["status"] not in ("added", "copied")
+                         # Restoring a file to its upstream content needs no row.
+                         and not (file["status"] == "modified"
+                                  and file["sha"] == upstream.get(file["filename"])))
+              missing = [path for path in touched if path in upstream and f"`{path}`" not in rows]
+              if missing:
+                  raise SystemExit("Add a row under 'Local changes to upstream files' for: "
+                                   + ", ".join(missing))
 
           # A posted review of this exact head. Only people with write access count,
           # and the latest verdict wins. It shows a review was posted, not who wrote it.

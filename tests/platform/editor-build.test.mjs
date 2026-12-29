@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readFile,
   rm,
+  rmdir,
   symlink,
   truncate,
   utimes,
@@ -96,6 +97,22 @@ const archive = 'synthetic companion',
       })
     )
     assert.equal(await start(), true, 'first start')
+    await appendFile('src/app.js', '!')
+    // A competing start must leave the first build's partial page and lock untouched.
+    await start(async () => {
+      await put('output/web/editor.html', 'partial')
+      await assert.rejects(start(), /Another editor start may be building/u)
+      assert.equal(await readFile('output/web/editor.html', 'utf8'), 'partial')
+      await assert.rejects(start(), /Another editor start may be building/u)
+      const result = await build()
+      return result
+    })
+    // An interrupted owner may leave a lock even when output looks reusable.
+    const lock = 'output/web-build.lock'
+    await mkdir(lock)
+    await assert.rejects(start(), /Another editor start may be building/u)
+    await assert.rejects(mkdir(lock), {code: 'EEXIST'})
+    await rmdir(lock)
     assert.equal(await start(), false, 'second start')
     // Undone before the build returns: the text matches again, but the build may have read the edit.
     await utimes('src/app.js', 0, 0)

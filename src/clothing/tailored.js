@@ -1,3 +1,6 @@
+import {garmentFrames} from './garment-frame.ts'
+import {surfaceChild} from './surface-child.ts'
+import {sandMovementFilter} from '../head/body-surface.js'
 import {isRigid, reportOverlap, seatSkin} from './rigid-seat.ts'
 import {previewSurfaceMesh} from './preview-geometry.js'
 import {poseProjectGeometry} from './project-geometry.js'
@@ -7,6 +10,7 @@ import {contactPanels,supportsPullover} from './pullover-contact.js'
 import {restFit} from './rest-fit.js'
 import {sweaterBody,bindSweaterCollar} from './sweater-body.js'
 import {sweaterSleeves} from './sweater-sleeves.js'
+import {clearCollar} from './collar-clearance.ts'
 import {BufferAttribute,BufferGeometry,Group,Mesh,Vector3} from 'three'
 import {cutKey,drapeKey,fitKey,fullFitKey,readDrape} from './drape.js'
 import {bind} from './tailored-bind.js'
@@ -89,6 +93,8 @@ export function garmentPreview(body,model,base,groups,shells){
 export function createTailored(body,item,{refresh,identity,prepared}={}){
   const group=new Group(),pins=new Map()
   let key,geometry,rest,ref,mesh,cut,pose,collar,base,positions,strain,cloth,last,drag,peak=0,dirty=false
+  const frames = garmentFrames(() => item)
+  const child = surfaceChild(() => item, body)
   const support={triangles:body.triangles}
   let contacts,previewPositions,previewNormals,worker
   function cancelFit(){
@@ -149,6 +155,8 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     }
   }
   function clear(){
+    frames.disconnect()
+    child.disconnect()
     cancelFit()
     mesh?.removeFromParent()
     mesh?.geometry.dispose()
@@ -166,6 +174,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     prepared=null
     ref=initial?.ref??fittingPose(body,model,canonical)
     const next=initial?.cut??cutPanels(body,ref,item,cuts[item.type])
+    clearCollar(item, next, body, ref)
     const geo=new BufferGeometry()
     const materials=next.groups.map(({name,start,count},i)=>{
       geo.addGroup(start,count,i)
@@ -200,6 +209,11 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     }else if(!body.dynamicPreview&&nightDesigns[item.type])previewSurfaceMesh(mesh)
     mesh.castShadow=mesh.receiveShadow=true
     group.add(mesh)
+    if (canonical) {
+      frames.connect(group, mesh, cut, positions)
+    } else {
+      child.connect(group, mesh, cut, positions, ref)
+    }
     cloth={positions,indices:cut.indices,thickness:.002}
     if(supportsPullover(item.type)){
       let contact
@@ -249,6 +263,16 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
   }
   function update(frame,next,dt,diagnostic='',layers=[]){
     cancelFit()
+    if (frames.begin()) {
+      last = null
+    }
+    const childUpdate = child.begin()
+    if (childUpdate.retry) {
+      last = null
+    }
+    if (childUpdate.restore) {
+      dirty = true
+    }
     item=next
     const model=identity?.()??frame
     const signature=JSON.stringify(Object.values(item.regions).map(r=>r.fit))
@@ -285,7 +309,13 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
       delta=applied?readDrape(applied):null
       original=applied?new Float32Array(base.length):null
     }
+    // Sand's rest fit already ignores the portrait. Preserve the full
+    // movement comparison for all other layers, including headwear.
+    const relevant=sandMovementFilter(body,item,p)
     for(let i=0;i<p.length;i++){
+      if(relevant!==undefined&&!relevant(i)){
+        continue
+      }
       if(!moved&&last[i]!==p[i])moved=true
       if(same&&ref.positions[i]!==p[i])same=false
       if(moved&&!same)break
@@ -297,7 +327,11 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
       previewNormals=null
     }
     previewPositions=null
-    if(!moved&&!dirty)return
+    if (!moved && !dirty) {
+      frames.finish()
+      child.finish(frame)
+      return
+    }
     if(moved){
       if(!last)last=p.slice()
       else last.set(p)
@@ -310,6 +344,7 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
         collar?.(frame,base)
         nightDesigns[item.type]?.pose?.(cut,ref,frame,body,base,item)
       }
+      child.captureMotion(frame, item, same)
       const tree = seatSkin(item, support, frame)
       project(tree,base,contacts,nightDesigns[item.type]?.clearance)
       if(applied){
@@ -342,6 +377,8 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     if(drag)lift(drag.index,drag.target)
     if(pins.size||drag)project(bodyColliders(support,{positions:p})[0].tree,positions,null,nightDesigns[item.type]?.clearance)
     publish()
+    frames.finish()
+    child.finish(frame)
   }
   function publish(){
     const g=mesh.geometry
@@ -354,7 +391,13 @@ export function createTailored(body,item,{refresh,identity,prepared}={}){
     }
     dirty=false
   }
+  child.setPublisher(frame => {
+    publish()
+    reportOverlap(item, group, support, frame)
+  })
   return {group,update,previewSurface:still?undefined:previewSurface,bakeInput:still?bakeInput:undefined,rest:still,get baked(){return !!applied&&applied===item.drape&&applied.key===settings},dispose:clear,get cloth(){return cloth},get positions(){return positions},
+    reviewFace: frames.review,
+    reviewAttachmentChild: child.review,
     get active(){return dirty},diagnostics:()=>({strain:peak,damage:0}),
     pick(hit){
       if(hit.object!==mesh||!hit.face)return

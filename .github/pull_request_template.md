@@ -1,4 +1,4 @@
-<!-- Confirm the target repository and base branch. This fork reviews changes against main. Upstream uses dev for submissions. -->
+<!-- Confirm the target repository and base branch. This fork reviews changes against main. Upstream uses dev for submissions. Light PR (see AGENTS.md): keep only the first two sections. -->
 
 ## What changed and why?
 

@@ -38,6 +38,20 @@ export const commands={
   ...group('garmentImport',garmentImport),...group('garmentBake',garmentBake),
   ...group('wizard',wizard),...group('outfit',outfit),...group('groom',groom),
   ...group('design',design),...group('faceGroom',faceGroom),
+  ...group('undo', {
+    humanoit_undo_edit: {
+      description:
+        "Take back your own latest edit through the editor's Undo, leaving it on the user's Redo. Pass the tool that made it. Covers edits made since you connected that finish at once: outfit, dye, sliders, rotation poses, smoothing by vertex ID and hair grooming. Refuses, changing nothing, if anything changed since or for imports, fits, hairstyle changes, painting, bakes and New Human. Never touches files. Requires control.",
+      inputSchema: z.strictObject({tool: z.string().max(80)}),
+      outputSchema: z.strictObject({next: z.string().nullable(), undone: z.string()})
+    },
+    humanoit_redo_edit: {
+      description:
+        "Reapply your own edit taken back through humanoit_undo_edit in this connection. Pass the original tool. Uses the editor's Redo, refuses changed history, and never touches files. Requires control.",
+      inputSchema: z.strictObject({tool: z.string().max(80)}),
+      outputSchema: z.strictObject({next: z.string().nullable(), redone: z.string()})
+    }
+  }),
   humanoit_inspect:{
     description:'Check access, active panel, hair and garment IDs and colors. No filenames or images. For character matching, check reference coverage and matched renders first. Ask for a missing view or part proxy only if needed (humanoit://fitting).',
     inputSchema:z.strictObject({}),readOnly:true

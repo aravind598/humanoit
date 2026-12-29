@@ -32,8 +32,8 @@
     "preview:railway": "node scripts/publish-companion.mjs --preview",
     "build:web": "vite build --mode web",
     "preview:web": "node scripts/start-editor.mjs --preview",
-    "test": "node --test --test-concurrency=6 'tests/**/*.test.mjs'",
-    "test:public": "node --test --test-concurrency=4 tests/platform/*.test.mjs tests/companion/package.test.mjs tests/companion/mcp-guides.test.mjs tests/app/licenses.test.mjs tests/app/head-scale.test.mjs tests/app/global-scale.test.mjs tests/hair-studio/lock-game.test.mjs tests/hair-studio/portrait-player.test.mjs tests/hair-studio/alembic-export.test.mjs tests/rig/optimize.test.mjs tests/rig/game.test.mjs tests/wizard/body-copy.test.mjs tests/wizard/bridge-resume.test.mjs tests/wizard/mcp.test.mjs tests/wizard/garment-maps.test.mjs tests/wizard/apparel.test.mjs tests/wizard/headfit.test.mjs tests/hair-studio/design.test.mjs tests/app/project-autosave.test.mjs tests/conform/concave-face.test.mjs tests/conform/crown-transfer.test.mjs tests/conform/default-scene.test.mjs tests/conform/diagnostics.test.mjs tests/conform/face-fidelity.test.mjs tests/conform/fit-commit.test.mjs tests/conform/glb-skin.test.mjs tests/conform/inspect-animation.test.mjs tests/conform/inspection.test.mjs tests/conform/necklace.test.mjs tests/conform/part-comparison.test.mjs tests/conform/quality.test.mjs tests/conform/spatial-quality.test.mjs tests/conform/custom/browser-fit.test.mjs tests/conform/custom/manual-constraints.test.mjs",
+    "test": "node --test --test-concurrency=6 \"tests/**/*.test.mjs\"",
+    "test:public": "node --test --test-concurrency=4 tests/platform/*.test.mjs tests/companion/package.test.mjs tests/companion/mcp-guides.test.mjs tests/companion/ports.test.mjs tests/app/licenses.test.mjs tests/app/head-scale.test.mjs tests/app/global-scale.test.mjs tests/hair-studio/lock-game.test.mjs tests/hair-studio/portrait-player.test.mjs tests/hair-studio/alembic-export.test.mjs tests/rig/optimize.test.mjs tests/rig/game.test.mjs tests/wizard/body-copy.test.mjs tests/wizard/bridge-resume.test.mjs tests/wizard/mcp.test.mjs tests/wizard/garment-maps.test.mjs tests/wizard/apparel.test.mjs tests/wizard/headfit.test.mjs tests/hair-studio/design.test.mjs tests/app/project-autosave.test.mjs tests/conform/concave-face.test.mjs tests/conform/crown-transfer.test.mjs tests/conform/default-scene.test.mjs tests/conform/diagnostics.test.mjs tests/conform/face-fidelity.test.mjs tests/conform/fit-commit.test.mjs tests/conform/glb-skin.test.mjs tests/conform/inspect-animation.test.mjs tests/conform/inspection.test.mjs tests/conform/necklace.test.mjs tests/conform/part-comparison.test.mjs tests/conform/quality.test.mjs tests/conform/spatial-quality.test.mjs tests/conform/custom/browser-fit.test.mjs tests/conform/custom/manual-constraints.test.mjs",
     "test:export": "node scripts/qa/exports.mjs",
     "test:web": "node scripts/qa/browser-start.mjs",
     "test:mcp": "npm run build:web && node scripts/qa/web.mjs",
@@ -69,6 +69,7 @@
     "esbuild": "0.28.2",
     "playwright-core": "1.66.0",
     "rollup": "4.70.2",
+    "sharp": "0.35.6",
     "vite": "7.3.8",
     "ws": "8.23.2"
   }
