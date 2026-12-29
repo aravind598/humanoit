@@ -11,7 +11,7 @@ interface StaticPart {
   readonly triangles: Uint32Array
   /** An oversized image exceeds what a packet may hold and must be shrunk first. */
   readonly texture?: Readonly<{bytes: Uint8Array; mime: string; oversized?: true}>
-  /** Raw glTF UV0. With a texture: transformed, and V runs bottom-up as native garment maps sample it. */
+  /** Raw glTF UV0 by default. With a texture or explicit paint-ready export: V runs bottom-up. */
   readonly uv?: Float32Array
   readonly reflected: boolean
   readonly material: Readonly<{
@@ -153,8 +153,14 @@ const absent = z.never().optional(),
     index,
     texCoord: index.default(0)
   }),
-  key = z.object({id: z.string().max(budget.keyLength), partId: z.string().regex(/^p[\da-f]{16}-\d+$/u)}),
+  key = z.object({
+    id: z.string().max(budget.keyLength),
+    paintReady: z.boolean().default(false),
+    partId: z.string().regex(/^p[\da-f]{16}-\d+$/u)
+  }),
   lanes = {triangle: 3, uv: 2, xyz: 3},
+  // Both textured and newly paint-ready packets use the same bottom-up V coordinate.
+  nativeUv = (value: number, axis: number): number => (axis === 0 ? value : 1 - value),
   // Elements stay unknown: a per-element schema would report every bad one.
   mask = z.strictObject({faces: array, id: z.string()}),
   material = z.object({
@@ -296,7 +302,7 @@ const absent = z.never().optional(),
           ) {
             throw new Error('Clamped or mirrored texture coordinates reach the image edge.')
           }
-          return axis === 0 ? moved : 1 - moved
+          return nativeUv(moved, axis)
         })
     )
   },
@@ -403,7 +409,7 @@ const absent = z.never().optional(),
    * Read one inspected primitive as a static surface in world space (metres, Y up).
    * Vertex order, face order and winding stay as in the source, so a reflected consumer must flip winding.
    * @param {unknown} bytes - Operator-supplied binary GLB, never modified.
-   * @param {unknown} input - Native inspection row containing both identifiers.
+   * @param {unknown} input - Native inspection row containing both identifiers, optionally paintReady for an untextured export.
    * @returns {StaticPart} Fresh arrays, UV0 as described on StaticPart and linear material factors.
    */
   readStaticPart = (bytes: unknown, input: unknown): StaticPart => {
@@ -417,6 +423,12 @@ const absent = z.never().optional(),
       throw new Error('Unknown or stale selection. Inspect the original GLB again.')
     }
     const surface = readDecoded(part, {transform: parsed.matrix(part.nodeIndex), values: parsed.values})
+    if (!part.paint && given.paintReady) {
+      if (!surface.uv) {
+        throw new Error('Paint-ready export requires UV0.')
+      }
+      return {...surface, uv: checkFinite(surface.uv.map((value, at) => nativeUv(value, at % lanes.uv)))}
+    }
     if (!part.paint) {
       return surface
     }

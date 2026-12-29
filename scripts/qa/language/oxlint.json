@@ -132,6 +132,13 @@
       "rules": {"import/no-nodejs-modules": ["warn", {"allow": ["node:crypto", "node:fs/promises", "node:path"]}]}
     },
     {
+      "files": ["tests/platform/rig-intake.test.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
+        "node/no-top-level-await": "off"
+      }
+    },
+    {
       "files": ["tests/platform/editor-build.test.mjs"],
       "rules": {
         "import/no-nodejs-modules": [
@@ -300,6 +307,13 @@
       "globals": {"process": "readonly"}
     },
     {
+      "files": ["tests/platform/rig-map.test.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
+        "node/no-top-level-await": "off"
+      }
+    },
+    {
       "files": ["tests/platform/package-audit.test.mjs"],
       "rules": {
         "node/no-sync": "off",
@@ -338,6 +352,13 @@
           "warn",
           {"allow": ["node:assert/strict", "node:fs/promises", "node:os", "node:test"]}
         ],
+        "node/no-top-level-await": "off"
+      }
+    },
+    {
+      "files": ["tests/platform/rig-motion.test.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
         "node/no-top-level-await": "off"
       }
     },

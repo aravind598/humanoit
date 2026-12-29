@@ -5,6 +5,7 @@ import {normalizeWardrobe, packWardrobe, selectedGarment, setBaseCoverage} from 
 import {decodeGarmentImage, mapHeaderProblem, mapSizeProblem} from './garment-image.ts'
 import {checkRigidObject} from './project-geometry.js'
 import {hasSurfaceAttachment, requireUnlinked} from './surface-attachment.ts'
+import {materialFields} from './shader-settings.js'
 
 // The wardrobe reader owns the packet format. These fields are used only after native validation.
 interface Layer {
@@ -111,13 +112,46 @@ const packetMesh = (data: unknown): ProjectMesh => {
   return item
 }
 
+// Normalization may replace a malformed texture with an empty default. As in the MCP importer,
+// compare the authored values against the active shader. Unused fields are not active maps.
+const droppedTexture = (source: unknown, normalized: unknown): boolean => {
+  if (!record(source) || !record(source.material) || !record(normalized) || !record(normalized.material)) {
+    return false
+  }
+  const original = source.material
+  const {material} = normalized
+  const fields: readonly unknown[] = materialFields(material.shader, material.knitVersion) ?? []
+  return fields.some(field => {
+    if (!record(field) || field.type !== 'texture' || typeof field.key !== 'string') {
+      return false
+    }
+    const value = original[field.key]
+    return value !== undefined && value !== null && value !== '' && material[field.key] === ''
+  })
+}
+
+const checkDeclaredMaps = (data: unknown, regions: View<Layer['regions']>): void => {
+  const layer: unknown = record(data) && Array.isArray(data.items) ? data.items[0] : undefined
+  if (!record(layer) || !record(layer.regions)) {
+    return
+  }
+  for (const [name, normalized] of Object.entries(regions)) {
+    if (droppedTexture(layer.regions[name], normalized)) {
+      throw new PartReplacementError('Use embedded PNG, JPEG or WebP maps. Check the texture and retry.')
+    }
+  }
+}
+
 const readMesh = async (file: Packet): Promise<ProjectMesh> => {
   if (file.size > wardrobeBudget || !/\.json$/iu.test(file.name)) {
     throw new PartReplacementError('Choose one .garment.json project mesh up to 32 MB.')
   }
   const text = await file.text()
   try {
-    return packetMesh(JSON.parse(text))
+    const data: unknown = JSON.parse(text)
+    const item = packetMesh(data)
+    checkDeclaredMaps(data, item.regions)
+    return item
   } catch (error) {
     // Native geometry errors explain the invalid field. A JSON parser may echo private file contents.
     if (error instanceof SyntaxError) {

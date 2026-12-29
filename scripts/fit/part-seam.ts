@@ -1,4 +1,4 @@
-import {type Mesh, joinParts} from './part-join.ts'
+import {type Mesh, joinParts, validateVertexLinks} from './part-join.ts'
 import {addGarment, createWardrobe, normalizeWardrobe} from '../../src/clothing/wardrobe.js'
 import {checkWardrobeSize} from '../../src/clothing/wardrobe-size.js'
 import {normals} from '../../src/math/mesh.js'
@@ -207,6 +207,10 @@ const lanes = {triangle: 3, uv: 2, xyz: 3},
     const pairs = pairsOf(part, rest, found.surface),
       welded = {...weldOf(part, rest, pairs), region: found.region}
     if (smooth) {
+      // The weld can close two previously open fans on one remainder index.
+      if (pairs.length > first) {
+        validateVertexLinks(welded)
+      }
       return {bytes: rewrite(bytes, welded, found.finish), note: '', sharedVertices: pairs.length}
     }
     if (pairs.length > first && turns(part, rest, welded)) {
