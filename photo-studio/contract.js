@@ -1,3 +1,27 @@
+/** @typedef {readonly [number, number, number]} CameraPoint */
+
+/**
+ * @param {unknown} value - Coordinate received from the camera request.
+ * @returns {value is number} Whether it is finite and inside the existing bound.
+ */
+function cameraCoordinate(value) {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 20
+}
+
+/**
+ * @param {unknown} value - Untrusted JSON position or target.
+ * @returns {value is CameraPoint} A complete, bounded XYZ point.
+ */
+function cameraPoint(value) {
+  if (!Array.isArray(value) || value.length !== 3) {
+    return false
+  }
+  /** @type {readonly unknown[]} */
+  const entries = value
+  // Check every coordinate explicitly so a sparse direct caller cannot skip a slot.
+  return cameraCoordinate(entries[0]) && cameraCoordinate(entries[1]) && cameraCoordinate(entries[2])
+}
+
 // Shared input limits for the isolated viewer and the local worker.
 export const limit=192000000
 const fail=()=>{throw Error('Expected a self-contained, posed GLB with embedded PNG or JPEG images.')}
@@ -25,13 +49,30 @@ export function checkGLB(bytes){
   }
 }
 
+/**
+ * Validate the local worker's camera-only request before it receives a snapshot.
+ * @param {unknown} data - Decoded x-view JSON.
+ * @returns {Readonly<{size: 512 | 1024, position: CameraPoint, target: CameraPoint}>} Checked camera.
+ */
 export function checkCamera(data){
-  const {size,position,target}=data
-  const point=v=>Array.isArray(v)&&v.length===3&&v.every(n=>Number.isFinite(n)&&Math.abs(n)<=20)
-  if(![512,1024].includes(size)||!point(position)||!point(target)||
-    Math.hypot(...position.map((x,i)=>x-target[i]))<.01||Object.keys(data).length!==3)
-    throw Error('Invalid camera')
-  return {size,position,target}
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    !('size' in data) ||
+    !('position' in data) ||
+    !('target' in data)
+  ) {
+    throw new Error('Invalid camera')
+  }
+  const {size, position, target} = data
+  if ((size !== 512 && size !== 1024) || !cameraPoint(position) || !cameraPoint(target)) {
+    throw new Error('Invalid camera')
+  }
+  const distance = Math.hypot(position[0] - target[0], position[1] - target[1], position[2] - target[2])
+  if (distance < 0.01 || Object.keys(data).length !== 3) {
+    throw new Error('Invalid camera')
+  }
+  return {size, position, target}
 }
 /** @type {[string, number, [number, number, number]][]} */
 export const lamps=[

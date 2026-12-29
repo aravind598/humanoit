@@ -720,6 +720,82 @@ await test(
         JSON.stringify(await client.callTool({arguments: {components}, name: 'humanoit_observe_playback'})),
         /Playback is not running/u
       )
+      const eyeControls = ['Right', 'Left', 'Up', 'Down'].flatMap(direction =>
+          ['L', 'R'].map(side => `eyeLook${direction}${side}`)
+        ),
+        rawExpression = {},
+        gazeState = {
+          engine: 'epic',
+          look: {},
+          targets: {},
+          digits: {left: {}, right: {}},
+          detail: {},
+          layers: [],
+          head: {rawExpression, values: {}, expression: {}, teeth: {}}
+        },
+        query = {gazeProvenance: true, query: 'gazeOverride.', limit: 128},
+        readProvenance = async () => {
+          const result = await client.callTool({
+            arguments: query,
+            name: 'humanoit_list_controls'
+          })
+          return z
+            .object({
+              structuredContent: z.object({
+                total: z.number(),
+                controls: z.array(z.object({id: z.string(), value: z.number(), readOnly: z.boolean()}))
+              })
+            })
+            .parse(result).structuredContent
+        }
+      Reflect.set(ctx, 's', gazeState)
+      Object.assign(ctx.body, {
+        controls: [],
+        head: {controls: [], expressions: [], rawControls: [...eyeControls, 'eyeBlinkL'], teethControls: []}
+      })
+      Reflect.set(ctx, 'model', {head: {}})
+      Reflect.set(ctx, 'bounds', [])
+      const legacy = {ids: ['activation.eyeLookRightL', 'activation.eyeLookDownR']},
+        beforeLegacy = await client.callTool({arguments: legacy, name: 'humanoit_list_controls'})
+      assert.partialDeepStrictEqual(beforeLegacy, {
+        structuredContent: {
+          total: 2,
+          controls: [
+            {id: 'activation.eyeLookRightL', value: 0},
+            {id: 'activation.eyeLookDownR', value: 0}
+          ]
+        }
+      })
+      const inherited = await readProvenance()
+      assert.equal(inherited.total, 8)
+      assert.ok(inherited.controls.every(row => row.value === 0 && row.readOnly))
+      Object.assign(rawExpression, {eyeLookRightL: 0, 'CTRL_expressions.eyeLookDownR': 0})
+      const checkFidelity = async (/** @type {boolean} */ fidelity) => {
+        Reflect.set(gazeState.look, 'faceFidelity', fidelity)
+        const saved = globalThis.structuredClone(gazeState),
+          overridden = await readProvenance()
+        assert.deepEqual(
+          overridden.controls.filter(row => row.value === 1).map(row => row.id),
+          ['gazeOverride.eyeLookRightL', 'gazeOverride.eyeLookDownR']
+        )
+        assert.deepEqual(await readProvenance(), overridden)
+        assert.deepEqual(gazeState, saved)
+      }
+      assert.deepEqual(
+        await client.callTool({arguments: legacy, name: 'humanoit_list_controls'}),
+        beforeLegacy
+      )
+      const beforeWrite = globalThis.structuredClone(gazeState),
+        rejected = await client.callTool({
+          arguments: {changes: [{id: 'gazeOverride.eyeLookRightL', value: 1}]},
+          name: 'humanoit_set_controls'
+        })
+      assert.equal(rejected.isError, true)
+      assert.match(JSON.stringify(rejected), /Unknown slider/u)
+      assert.deepEqual(gazeState, beforeWrite)
+      await checkFidelity(false)
+      await checkFidelity(true)
+      assert.equal(ctx.undo.length, 1)
     } finally {
       session.disable()
       await client.close()
