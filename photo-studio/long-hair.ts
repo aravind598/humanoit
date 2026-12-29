@@ -30,13 +30,16 @@ const solid = 0.75
 // Below this the soft rest is not drawn at all.
 const faint = 0.004
 const half = 0.5
-// The depth step sits this far back, so that the same surface still passes the lit steps.
-const offsetUnits = 4
+// The depth step sits this far back, by slope and by depth units, so that nearly coplanar cards do not
+// cut each other off, which flickers as the view turns.
+const offsetSlope = 1
+const offsetUnits = 100
 const shadowReads = 8
 // Streak depth either side of the texture's own colour.
 const tone = 0.4
-// Pale hair loses up to this share of its highlight and streaks, which would otherwise read as ribbons.
-const paleCut = 0.6
+// Pale hair loses up to this share of its highlight and streaks, which would otherwise read as ribbons
+// and flicker.
+const paleCut = 1
 // The vertex colour's brightest channel, in linear light, where paleness starts, and how far it runs.
 const dark = 0.05
 const paleSpan = 0.4
@@ -68,7 +71,6 @@ function materials(node: unknown): readonly [MeshBasicNodeMaterial, HairMaterial
   const calm = 1 - paleCut * paleness(node.geometry.getAttribute('color'))
   const depth = tone * calm
   const colour = fade.rgb.mul(materialColor.rgb).mul(mix(float(1 - depth), float(1 + depth), strands.r))
-
   // Writes the depth of the solid parts and no colour. Transparent only to stay out of the occlusion pass.
   const first = new MeshBasicNodeMaterial()
   first.side = DoubleSide
@@ -78,6 +80,7 @@ function materials(node: unknown): readonly [MeshBasicNodeMaterial, HairMaterial
   first.colorNode = vec4(0, 0, 0, opacity)
   first.alphaTest = solid
   first.polygonOffset = true
+  first.polygonOffsetFactor = offsetSlope
   first.polygonOffsetUnits = offsetUnits
   // One of the two lit steps: the solid parts, or the soft rest.
   const lit = (core: boolean): HairMaterial => {

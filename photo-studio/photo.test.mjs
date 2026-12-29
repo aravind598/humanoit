@@ -1387,6 +1387,8 @@ await test('long hair is drawn in three steps and comes off exactly', t => {
       [0, false, true]
     ])
     assert.deepEqual([worn[0]?.colorWrite, worn[0]?.depthWrite, worn[1]?.depthWrite], [false, true, false])
+    // Set well back, or nearly coplanar cards cut each other off and flicker as the view turns.
+    assert.deepEqual([worn[0]?.polygonOffsetFactor, worn[0]?.polygonOffsetUnits], [1, 100])
     const freed = []
     for (const one of worn) {
       freed.push(t.mock.method(one, 'dispose'))
