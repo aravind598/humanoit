@@ -65,7 +65,17 @@ Build the mesh from the packet's `items[0].geometry.parts[0]`, so the rim is the
 
 A rebuilt triangle that occupies the same three geometric positions as a remainder triangle after seam snapping is refused, even if its winding or UVs differ. Rebuild the missing side, rather than laying another face on the remainder; the refused join writes no packet.
 
+A closed ring of triangles around one indexed vertex cannot share that vertex with a disconnected fan. The join refuses this pinch before writing, even when every edge is paired. With `--smooth-seam`, it also checks the final welded indices. A UV split can repeat neighbouring positions, so the check connects those neighbours by exact position without merging separate centre indices. Open link fragments alone do not prove a pinch across regions.
+
 Original converter split packets from different sources or masks are also refused. The join report distinguishes matching split tags from unchecked provenance (for example externally rebuilt parts); zero open edges alone cannot demonstrate that every closed component was retained. Compare both sides with the original whole.
+
+### If a returned texture fails
+
+Check the material on the affected region. Leave an optional map empty for an unpainted surface. Otherwise supply an embedded PNG, JPEG or WebP image, or a valid `@map:N` pointing to its zero-based entry in the packet's `maps` array. Clothing and the join command refuse a supplied texture that the material reader would drop.
+
+The join also decodes the first frame of every distinct active map, including maps on the original surface if supplied. It checks the declared format and writes the original encoded bytes unchanged. If it refuses a file, re-export the damaged image and retry with a new destination. A successful decode cannot confirm that the picture is on the intended region.
+
+Painted joins require the development packages installed by `npm ci`, including the optional native binary for your platform. The decoder loads locally when a join has maps. It is outside the browser bundle.
 
 ## Undo
 
