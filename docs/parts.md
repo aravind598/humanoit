@@ -65,7 +65,7 @@ Build the mesh from the packet's `items[0].geometry.parts[0]`, so the rim is the
 
 A rebuilt triangle that occupies the same three geometric positions as a remainder triangle after seam snapping is refused, even if its winding or UVs differ. Rebuild the missing side, rather than laying another face on the remainder; the refused join writes no packet.
 
-A closed ring of triangles around one indexed vertex cannot share that vertex with a disconnected fan. The join refuses this pinch before writing, even when every edge is paired. A UV split can repeat neighbouring positions, so the check connects those neighbours by exact position without merging separate centre indices. Open link fragments alone do not prove a pinch across regions.
+A closed ring of triangles around one indexed vertex cannot share that vertex with a disconnected fan. The join refuses this pinch before writing, even when every edge is paired. With `--smooth-seam`, it also checks the final welded indices. A UV split can repeat neighbouring positions, so the check connects those neighbours by exact position without merging separate centre indices. Open link fragments alone do not prove a pinch across regions.
 
 Original converter split packets from different sources or masks are also refused. The join report distinguishes matching split tags from unchecked provenance (for example externally rebuilt parts); zero open edges alone cannot demonstrate that every closed component was retained. Compare both sides with the original whole.
 

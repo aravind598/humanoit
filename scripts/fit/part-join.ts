@@ -262,7 +262,10 @@ const digits = 3,
     }
     return link
   },
-  /** Check each indexed centre independently; coincident centres are never welded. */
+  /**
+   * Check each indexed centre independently. Equal positions alone do not imply a shared index.
+   * @param {Readonly<Piece>} piece - One snapped or welded region in native millimetres.
+   */
   validateVertexLinks = ({indices, positions, region}: Readonly<Piece>): void => {
     const count = positions.length / lanes.xyz,
       {offsets, neighbors} = topology(count, indices),
@@ -429,4 +432,4 @@ const digits = 3,
     return {bytes: checkWardrobeSize(wardrobe).bytes, openEdges: left.length, splitIdentity}
   }
 
-export {type Mesh, joinParts}
+export {type Mesh, joinParts, validateVertexLinks}

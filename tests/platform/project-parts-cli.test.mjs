@@ -435,6 +435,52 @@ try {
       })
     )
     assert.equal(await readFile(wire, 'utf8'), rim)
+
+    // Both sides have open fans. Welding can close two rings on just one remainder index.
+    const oneApex = [...bases, ...list('0 10 30')],
+      twoApexes = [...oneApex, ...list('0 10 30')],
+      keptFaces = list('0 2 1 3 5 4 0 1 6 3 4 7'),
+      returnedFaces = list('1 2 6 2 0 6 4 5 7 5 3 7'),
+      allFaces = [...keptFaces, ...returnedFaces],
+      reference = packet('surface', twoApexes, allFaces),
+      returned = packet('patch', twoApexes, returnedFaces),
+      sharedRim = packet('rim', oneApex, keptFaces.with(keptFaces.length - 1, 6)),
+      splitRim = packet('rim', twoApexes, keptFaces),
+      beforeWeld = `${scratch}/weld-original.garment.json`,
+      patchFile = `${scratch}/weld-patch.garment.json`,
+      sharedFile = `${scratch}/weld-shared.garment.json`,
+      splitFile = `${scratch}/weld-split.garment.json`,
+      refusedFile = `${scratch}/weld-pinched.garment.json`,
+      validFile = `${scratch}/weld-valid.garment.json`
+    await Promise.all([
+      writeFile(beforeWeld, reference),
+      writeFile(patchFile, returned),
+      writeFile(sharedFile, sharedRim),
+      writeFile(splitFile, splitRim)
+    ])
+    const weld = ['join', patchFile, 'head', label],
+      refused = run([sharedFile, ...weld, refusedFile, beforeWeld, '--smooth-seam'])
+    assert.equal(refused.status, 1, refused.stdout)
+    assert.equal(refused.stdout, '')
+    assert.match(refused.stderr, /non-manifold vertex.*surface.*6/u)
+    await assert.rejects(readFile(refusedFile), {code: 'ENOENT'})
+    const valid = run([splitFile, ...weld, validFile, beforeWeld, '--smooth-seam'])
+    assert.deepEqual([valid.status, valid.stderr], [0, ''])
+    assert.deepEqual(JSON.parse(valid.stdout), {
+      openEdges: 0,
+      sharedVertices: 8,
+      splitIdentity: 'unchecked'
+    })
+    const resultLayer = reopen(JSON.parse(await readFile(validFile, 'utf8'))).items[0]
+    assert.deepEqual(resultLayer?.geometry, {
+      anchor: 'head',
+      parts: [{region: 'surface', positions: twoApexes, indices: allFaces}],
+      version: 1
+    })
+    assert.equal(await readFile(beforeWeld, 'utf8'), reference)
+    assert.equal(await readFile(patchFile, 'utf8'), returned)
+    assert.equal(await readFile(sharedFile, 'utf8'), sharedRim)
+    assert.equal(await readFile(splitFile, 'utf8'), splitRim)
   }
   // Plain, mirrored, fitted and unmapped exports in native units. The source stays unchanged.
   {
