@@ -10,6 +10,7 @@ import {joinParts} from '../../scripts/fit/part-join.ts'
 import {readMesh, startReplacement} from '../../src/clothing/project-parts.ts'
 import sharp from 'sharp'
 import {writeGlb} from '../../src/rig/sparse.js'
+import {z as schema} from 'zod'
 
 const checkout = `${import.meta.dirname}/../..`,
   cli = `${checkout}/scripts/fit/rigid-parts.mts`,
@@ -28,7 +29,7 @@ const checkout = `${import.meta.dirname}/../..`,
   // Metres: quad a, c, d, e with an unused vertex b, then triangle f, g, h. f repeats a's position.
   metres = list('0 0 0 0.125 0.125 0.125 0.25 0 0 0 0.5 0 0.25 0.5 0 0 0 0 0.5 0 0 0 0.25 0'),
   // Node 0 is plain. Node 1 is mirrored in X and moved.
-  /** @type {(moved?: Readonly<Partial<Record<string, number>>>, mapped?: boolean, faces?: readonly number[], texture?: Readonly<{image: Readonly<Iterable<number>>, sampler?: object | undefined, transform?: object | undefined}>, shape?: Readonly<{points?: readonly number[], uvs?: readonly number[]}>) => Uint8Array} */
+  /** @type {(moved?: Readonly<Partial<Record<string, number>>>, mapped?: boolean, faces?: readonly number[], texture?: Readonly<{image: Readonly<Iterable<number>>, sampler?: object | undefined, transform?: object | undefined, unbound?: boolean}>, shape?: Readonly<{points?: readonly number[], uvs?: readonly number[]}>) => Uint8Array} */
   model = (moved = {}, mapped = true, faces = corners, texture, {points = metres, uvs = mapping} = {}) => {
     const attributes = {POSITION: 0},
       count = points.length / layout.xyz,
@@ -51,7 +52,7 @@ const checkout = `${import.meta.dirname}/../..`,
             normalTexture: {index: 0},
             pbrMetallicRoughness: {
               ...factors,
-              baseColorTexture: {index: 0, ...texture.transform},
+              ...(texture.unbound !== true && {baseColorTexture: {index: 0, ...texture.transform}}),
               metallicRoughnessTexture: {index: 0}
             }
           }
@@ -888,6 +889,158 @@ try {
       /Non-finite coordinates/u
     )
   }
+  // External untextured returns can explicitly choose the native painting convention.
+  {
+    const id = 'node:0/primitive:0',
+      side = 1 / 32,
+      points = [0, 0, 0, side, 0, 0, side, side, 0, 0, side, 0],
+      uvs = list('0.25 0.25 0.75 0.25 0.75 0.75 0.25 0.75'),
+      faces = list('0 1 2 0 2 3'),
+      image = linearPng(
+        Uint8Array.from(
+          {length: 8 * 4 * 3},
+          (_value, at) => (at < 8 * 2 * 3 ? [216, 50, 37] : [17, 74, 187])[at % 3] ?? 0
+        ),
+        8,
+        4,
+        3
+      ),
+      textured = model({}, true, faces, {image}, {points, uvs}),
+      returned = model({}, true, faces.slice(0, 3), {image, unbound: true}, {points, uvs}),
+      bare = model({}, false, faces.slice(0, 3), undefined, {points, uvs}),
+      invalid = model(
+        {},
+        true,
+        faces.slice(0, 3),
+        {image, unbound: true},
+        {points, uvs: uvs.with(0, Number.NaN)}
+      ),
+      /** @type {(name: string, bytes: Readonly<Iterable<number>>) => Promise<Readonly<{source: string, partId: string, bytes: Readonly<Iterable<number>>}>>} */
+      prepare = async (name, bytes) => {
+        const source = `${scratch}/paint-${name}.glb`,
+          payload = Uint8Array.from(bytes),
+          partId = String(/p[\da-f]{16}-\d+/u.exec(JSON.stringify(inspectGLB(payload, {id}))))
+        assert.match(partId, /^p[\da-f]{16}-\d+$/u)
+        await writeFile(source, payload)
+        return {source, partId, bytes}
+      },
+      source = await prepare('textured', textured),
+      external = await prepare('returned', returned),
+      fullReturn = await prepare(
+        'full-return',
+        model({}, true, faces, {image, unbound: true}, {points, uvs})
+      ),
+      noUv = await prepare('bare', bare),
+      badUv = await prepare('invalid', invalid),
+      mask = `${scratch}/paint.mask.json`
+    await writeFile(mask, JSON.stringify({id: source.partId, faces: [0]}))
+    /** @param {string} name - Output name. @param {Readonly<Awaited<ReturnType<typeof prepare>>>} input - Authored fixture. @param {readonly string[]} options - Explicit conversion options. */
+    const convert = async (name, input, options) => {
+      const output = `${scratch}/paint-${name}.garment.json`,
+        result = run([input.source, id, input.partId, 'head', label, output, ...options])
+      assert.equal(result.status, 0, result.stderr)
+      const packet = await readFile(output, 'utf8')
+      const item = reopen(JSON.parse(packet)).items[0]
+      assert.ok(item)
+      return {output, item}
+    }
+    const before = await convert('selected', source, [mask, 'selected']),
+      other = await convert('rest', source, [mask, 'rest']),
+      whole = await convert('whole', source, []),
+      legacy = await convert('legacy', external, []),
+      ready = await convert('ready', external, ['--paint-ready']),
+      alreadyPainted = await convert('already-painted', source, [mask, 'selected', '--paint-ready'])
+    assert.deepEqual(
+      {...alreadyPainted.item, id: before.item.id},
+      before.item,
+      'textured maps never flip twice'
+    )
+    const piece = schema.object({
+        indices: schema.array(schema.number()),
+        positions: schema.array(schema.number()),
+        region: schema.string(),
+        uv: schema.array(schema.number()).optional()
+      }),
+      geometry = schema.object({parts: schema.array(piece)}),
+      original = geometry.parse(before.item.geometry).parts[0],
+      raw = geometry.parse(legacy.item.geometry).parts[0],
+      upright = geometry.parse(ready.item.geometry).parts[0]
+    assert.ok(original && raw && upright)
+    assert.deepEqual(raw.uv, list('250 250 750 250 750 750'))
+    assert.deepEqual(upright.uv, list('250 750 750 750 750 250'))
+    assert.deepEqual(upright.uv, original.uv)
+    assert.deepEqual(upright, {...raw, uv: original.uv})
+    const joined = `${scratch}/paint-joined.garment.json`,
+      result = run([other.output, 'join', ready.output, 'head', label, joined, whole.output])
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), {openEdges: 4, splitIdentity: 'unchecked'})
+    const layer = reopen(JSON.parse(await readFile(joined, 'utf8'))).items[0]
+    assert.ok(layer?.geometry)
+    assert.deepEqual(geometry.parse(layer.geometry).parts, [
+      ...geometry.parse(other.item.geometry).parts,
+      upright
+    ])
+    const returnedMask = `${scratch}/paint-returned.mask.json`
+    await writeFile(returnedMask, JSON.stringify({id: fullReturn.partId, faces: [0]}))
+    const returnedSelected = await convert('return-selected', fullReturn, [
+        returnedMask,
+        'selected',
+        '--paint-ready'
+      ]),
+      returnedRest = await convert('return-rest', fullReturn, [returnedMask, 'rest', '--paint-ready']),
+      returnedWhole = await convert('return-whole', fullReturn, ['--paint-ready']),
+      splitJoin = `${scratch}/paint-split-joined.garment.json`,
+      mixedJoin = `${scratch}/paint-mixed-joined.garment.json`,
+      own = run([
+        returnedRest.output,
+        'join',
+        returnedSelected.output,
+        'head',
+        label,
+        splitJoin,
+        returnedWhole.output
+      ]),
+      mixed = run([other.output, 'join', returnedSelected.output, 'head', label, mixedJoin, whole.output])
+    assert.equal(own.status, 0, own.stderr)
+    assert.deepEqual(JSON.parse(own.stdout), {openEdges: 4, splitIdentity: 'matching'})
+    assert.equal(mixed.status, 1, mixed.stderr)
+    assert.match(mixed.stderr, /different sources/u)
+    await assert.rejects(readFile(mixedJoin), {code: 'ENOENT'})
+    /** @type {(name: string, words: readonly string[], error: Readonly<RegExp>) => Promise<void>} */
+    const refuse = async (name, words, error) => {
+      const output = `${scratch}/paint-refused-${name}.garment.json`,
+        result = run([...words, output, '--paint-ready'])
+      assert.equal(result.status, 1, result.stderr)
+      assert.match(result.stderr, error)
+      await assert.rejects(readFile(output), {code: 'ENOENT'})
+    }
+    await refuse('missing', [noUv.source, id, noUv.partId, 'head', label], /requires UV0/u)
+    await refuse('invalid', [badUv.source, id, badUv.partId, 'head', label], /Non-finite coordinates/u)
+    await refuse('join', [other.output, 'join', ready.output, 'head', label], /only when exporting/u)
+    await refuse(
+      'smooth-join',
+      [other.output, 'join', ready.output, 'head', label, '--smooth-seam'],
+      /only when exporting/u
+    )
+    // The listing flag and paint-ready export are distinct operations, even when supplied together.
+    const listing = [external.source, id, external.partId]
+    for (const options of [['--paint-ready'], ['--paint-ready', '--join-edges']]) {
+      const refused = run([...listing, ...options])
+      assert.equal(refused.status, 1, refused.stderr)
+      assert.match(refused.stderr, /only when exporting/u)
+    }
+    const proposedMask = `${scratch}/paint-refused-propose.mask.json`,
+      proposed = run([...listing, 'propose', '{"seed":0,"degrees":1}', proposedMask, '--paint-ready'])
+    assert.equal(proposed.status, 1, proposed.stderr)
+    assert.match(proposed.stderr, /only when exporting/u)
+    await assert.rejects(readFile(proposedMask), {code: 'ENOENT'})
+    await refuse('mixed-flags', [...listing, 'head', label, '--join-edges'], /only to list/u)
+    await Promise.all(
+      [source, external, fullReturn, noUv, badUv].map(async input => {
+        assert.deepEqual([...(await readFile(input.source))], [...input.bytes])
+      })
+    )
+  }
   // An oversized texture is refused, or shrunk on request with a report. Its UVs reach the same colors.
   {
     const side = 512,
@@ -976,7 +1129,12 @@ try {
         assert.equal(refused.status, 1)
         assert.match(refused.stderr, /add --shrink/u)
         await assert.rejects(readFile(output), {code: 'ENOENT'})
-        const {status, stderr} = run([...words, '--shrink'])
+        if (at === 0) {
+          const paintOnly = run([...words, '--paint-ready'])
+          assert.equal(paintOnly.status, 1, paintOnly.stderr)
+          assert.match(paintOnly.stderr, /add --shrink/u)
+        }
+        const {status, stderr} = run([...words, '--shrink', ...(at === 0 ? ['--paint-ready'] : [])])
         assert.equal(status, 0, stderr)
         assert.ok(
           stderr.startsWith(`Texture saved as PNG at ${size.replace(',', ' px,')}.\nOmitted maps:`),

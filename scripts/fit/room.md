@@ -62,6 +62,13 @@ truncated image is refused, but pixels are not decoded, so other damage shows up
 `--shrink` does decode them: it refuses an interlaced PNG or one with missing pixel data, and may save a damaged
 JPEG with wrong or gray areas, so check the result.
 
+An untextured return keeps raw glTF UV0 by default. When exporting a new part for native painting,
+append `--paint-ready` to put V in the same bottom-up direction as a textured import. It requires
+valid UV0 and works on whole parts, masks and islands. For an untextured split, use it on both sides.
+It leaves textured imports and saved packets alone and does not authorize `--shrink`.
+A newly untextured material still defaults to four repeats per UV unit. For a continuous print,
+match `mapScale` and rotation to the neighbouring region and check the seam before replacing the worn layer.
+
 Normal, occlusion, metallic-roughness and unused emissive maps are named on stderr and left out. If its map is left out,
 metalness is written as 0, or the part would turn metallic.
 

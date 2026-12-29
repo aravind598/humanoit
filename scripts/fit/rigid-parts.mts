@@ -45,7 +45,7 @@ const bounds = {
   },
   checkout = path.join(import.meta.dirname, '../..'),
   usage =
-    'Use: source.glb COMPONENT_ID PART_ID to list islands, source.glb COMPONENT_ID PART_OR_ISLAND_ID joint|garment "Label" new.garment.json [mask.json selected|rest], source.glb COMPONENT_ID PART_ID propose RULE_JSON new.mask.json, or rest.garment.json join part.garment.json joint|garment "Label" new.garment.json [whole-before-split.garment.json]. Add --shrink to shrink an oversized texture on export, --join-edges to a listing to join faces that share an edge position, or --smooth-seam to a join to shade across the cut.',
+    'Use: source.glb COMPONENT_ID PART_ID to list islands, source.glb COMPONENT_ID PART_OR_ISLAND_ID joint|garment "Label" new.garment.json [mask.json selected|rest], source.glb COMPONENT_ID PART_ID propose RULE_JSON new.mask.json, or rest.garment.json join part.garment.json joint|garment "Label" new.garment.json [whole-before-split.garment.json]. Add --shrink to shrink an oversized texture on export, --paint-ready to prepare an untextured UV0 for painting on export, --join-edges to a listing to join faces that share an edge position, or --smooth-seam to a join to shade across the cut.',
   command = z.tuple(
     [
       z.string(),
@@ -329,8 +329,14 @@ const bounds = {
     return {faces: islands.find(island => island.id === wanted)?.faces, note}
   },
   typed = globalThis.process.argv.slice(bounds.arguments),
-  flags = new Set(['--shrink', '--join-edges', ...(typed.includes('join') ? ['--smooth-seam'] : [])]),
+  flags = new Set([
+    '--shrink',
+    '--paint-ready',
+    '--join-edges',
+    ...(typed.includes('join') ? ['--smooth-seam'] : [])
+  ]),
   words = typed.filter(word => !flags.has(word)),
+  paintReady = typed.includes('--paint-ready'),
   joinEdges = typed.includes('--join-edges'),
   // When proposing, the label slot holds the rule and the output slot the new mask.
   [source, id, partId, joint, label, output, maskFile, side] = (
@@ -343,6 +349,10 @@ const bounds = {
   // Private inputs stay outside checkouts too.
   resolvedSource = await realpath(source),
   tags = {rest: 'r', selected: 'm'}
+
+if (paintReady && (id === 'join' || joint === 'propose' || typeof output !== 'string')) {
+  throw new Error('Use --paint-ready only when exporting a GLB part.')
+}
 
 // On Windows a colon in the file name writes an alternate data stream. The base name excludes any drive letter.
 if (typeof output === 'string' && path.basename(output).includes(':')) {
@@ -365,7 +375,7 @@ const convert = async (): Promise<Result> => {
     throw new TypeError(usage)
   }
 
-  const read = readStaticPart(await readFile(resolvedSource), {id, partId: owner}),
+  const read = readStaticPart(await readFile(resolvedSource), {id, paintReady, partId: owner}),
     triangles = [...read.triangles],
     worldBounds = (faces: readonly number[]): readonly (readonly number[])[] => {
       const corners = faces.flatMap(face =>

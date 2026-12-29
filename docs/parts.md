@@ -55,11 +55,14 @@ Joining or replacing a mesh stops if a part lacks a finish and an unused region 
 Build the mesh from the packet's `items[0].geometry.parts[0]`, so the rim is the one the join expects.
 
 - Divide `positions` by 1000 and map `(x, y, z)` to `(x, -z, y)`, because Blender is Z up. The glTF exporter maps it back.
-- Divide `uv` by 1000 too. With a texture, V already starts at the bottom as in Blender, so do not flip it. Without one, the packet keeps glTF’s top-down V, so use `1 - v`.
+- If the part has `uv`, divide each value by 1000. Keep U and check how you converted this part from GLB.
+  - If the part had a base colour image at conversion or you used `--paint-ready`, keep V. It already starts at the bottom as in Blender.
+  - If neither applied, use `1 - v` to convert raw glTF V.
+  - Record the choice per part. The packet has no orientation flag and changing a map later leaves the UVs unchanged.
 - Weld equal points (`bmesh.ops.remove_doubles`, distance 1e-6).
 - Keep the rim still. Rim vertices are those of edges with one face. Move, add and delete only inside it, keep the winding, and triangulate.
 - Shade it smooth before export. A flat-shaded export repeats vertices for every face and can have several times as many.
-- Give it a material, export a GLB, and convert it with `rigid-parts.mts` using the same joint or `garment` and a new label.
+- Give it a material, export a GLB, and convert it with `rigid-parts.mts` using the same joint or `garment` and a new label. If you removed the base image and plan to repaint a part with UV0, append `--paint-ready` on export. Existing packets stay unchanged.
 - For one smoothed part (`--smooth-seam`), the two finishes must be equal. Copy the source packet’s `regions.<region>.material` colour, `metalness`, `roughness` and texture into that material, or the join keeps two parts.
 - Then join the converted side, here `rebuilt.garment.json`, to the other one: `node scripts/fit/rigid-parts.mts "$work/rest.garment.json" join "$work/rebuilt.garment.json" head "Joined" "$work/joined.garment.json"`
 
