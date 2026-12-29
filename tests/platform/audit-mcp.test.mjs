@@ -93,21 +93,64 @@ const anEntry = z.looseObject({layout: z.string().optional()}),
    * @type {(context: Context, pipe: Pipe | null, open: (url: string) => unknown) => (url: string) => unknown}
    */
   nodeTab = (context, pipe, open) => {
-    // A short confirmation may span chunks. Retain only enough text to match its complete line.
+    // Keep only the start of the current framed line; clipping a long line must never create a marker.
     const limit = 64,
-      signal = {tail: ''},
+      marker = 'audit-bound',
+      prefix = `${marker} `,
+      signal = {tail: '', ready: '', framed: false, overflow: false, blocked: false},
+      stop = () => {
+        signal.blocked = true
+        signal.ready = ''
+      },
+      finishLine = () => {
+        if (signal.framed && signal.tail.startsWith(marker)) {
+          if (signal.ready !== '' || signal.overflow || !signal.tail.startsWith(prefix)) {
+            stop()
+          } else {
+            signal.ready = signal.tail
+          }
+        }
+        signal.tail = ''
+        signal.framed = true
+        signal.overflow = false
+      },
       receive = (/** @type {unknown} */ chunk) => {
-        signal.tail = (signal.tail + String(chunk)).slice(-limit)
+        for (const character of String(chunk)) {
+          if (signal.blocked) {
+            break
+          }
+          if (character === '\n') {
+            finishLine()
+          } else if (signal.tail.length < limit) {
+            signal.tail += character
+          } else {
+            signal.overflow = true
+          }
+        }
       }
     assert.ok(pipe)
     pipe.on('data', receive)
+    pipe.on('end', stop)
+    pipe.on('close', stop)
     context.after(() => {
+      stop()
       pipe.off('data', receive)
+      pipe.off('end', stop)
+      pipe.off('close', stop)
     })
     return function connect(url) {
-      if (signal.tail.endsWith(`\naudit-bound ${new globalThis.URL(url).origin}\n`)) {
-        signal.tail = ''
+      const expected = `${prefix}${new globalThis.URL(url).origin}`,
+        pendingMarker =
+          signal.framed &&
+          signal.tail.length > 0 &&
+          (prefix.startsWith(signal.tail) || signal.tail.startsWith(marker))
+      if (!signal.blocked && !pendingMarker && signal.ready === expected) {
+        stop()
         return open(url)
+      }
+      // A wrong-origin attempt cannot leave an old confirmation armed for a later request.
+      if (signal.ready !== expected) {
+        signal.ready = ''
       }
       // Signal a closed socket so the editor can retry a slow bind without sending a request.
       const waiting = {onclose: () => undefined, readyState: nativeSocket.CLOSED}
@@ -667,6 +710,96 @@ await test(
   }
 )
 
+await test('a complete owned bind survives trailing diagnostics without accepting ambiguous lines', () => {
+  const origin = `ws://127.0.0.1:${String(Math.max(...mcpPorts))}`,
+    confirmation = `\naudit-bound ${origin}\n`,
+    wrong = '\naudit-bound ws://127.0.0.1:1\n',
+    warning = 'A trailing diagnostic\n',
+    /** @type {readonly Readonly<{chunks: readonly string[], count: number, name: string}>[]} */
+    cases = [
+      {chunks: [confirmation + warning], count: 1, name: 'same chunk'},
+      {chunks: [confirmation, warning], count: 1, name: 'later chunk'},
+      {chunks: [confirmation, 'x'.repeat(128)], count: 1, name: 'long benign tail'},
+      {chunks: [confirmation, wrong], count: 0, name: 'wrong after valid'},
+      {chunks: [wrong, confirmation], count: 0, name: 'two different confirmations'},
+      {chunks: [confirmation, confirmation], count: 0, name: 'duplicate confirmation'},
+      {chunks: [confirmation, 'audit-bound '], count: 0, name: 'partial second marker'},
+      {chunks: [confirmation, 'audit-bound invalid\n'], count: 0, name: 'malformed second marker'},
+      {chunks: [confirmation, 'audit-bound\n'], count: 0, name: 'missing separator'},
+      {chunks: [confirmation, 'audit-bound\tbad\n'], count: 0, name: 'tab separator'},
+      {chunks: [confirmation, 'audit-boundbad\n'], count: 0, name: 'joined invalid marker'},
+      {chunks: ['\naudit-bound\n', confirmation], count: 0, name: 'malformed before valid'},
+      {chunks: [confirmation, 'audit-bound\tbad'], count: 0, name: 'pending malformed marker'},
+      {chunks: [confirmation, 'audit-boun\n'], count: 1, name: 'short diagnostic prefix'},
+      {chunks: [confirmation, `audit-bound ${'x'.repeat(128)}\n`], count: 0, name: 'oversized second marker'},
+      {chunks: [`\n${'x'.repeat(128)}audit-bound ${origin}\n`], count: 0, name: 'unframed marker suffix'},
+      {chunks: [wrong], count: 0, name: 'wrong origin'},
+      {chunks: [confirmation.slice(0, -1)], count: 0, name: 'incomplete line'},
+      {chunks: [], count: 0, name: 'missing line'}
+    ]
+  for (const {chunks, count, name} of cases) {
+    /** @type {Array<() => void>} */
+    const cleanups = [],
+      connected = {},
+      open = mock.fn(() => connected),
+      {stderr} = stdio(),
+      socket = nodeTab(
+        {
+          after: cleanup => {
+            cleanups.push(cleanup)
+          }
+        },
+        stderr,
+        open
+      )
+    assert.ok(stderr)
+    for (const chunk of chunks) {
+      stderr.emit('data', chunk)
+    }
+    assert.equal(socket(origin) === connected, count === 1, name)
+    assert.notEqual(socket(origin), connected, name)
+    assert.equal(open.mock.callCount(), count, name)
+    if (count === 1) {
+      stderr.emit('data', confirmation)
+      assert.notEqual(socket(origin), connected, 'consumed child')
+    }
+    for (const cleanup of cleanups) {
+      cleanup()
+    }
+    assert.equal(stderr.listenerCount('data'), 0)
+    assert.equal(stderr.listenerCount('end'), 0)
+    assert.equal(stderr.listenerCount('close'), 0)
+    assert.notEqual(socket(origin), connected, 'closed fixture')
+  }
+})
+
+await test('a closed owned child cannot spend its prior confirmation', () => {
+  const origin = `ws://127.0.0.1:${String(Math.max(...mcpPorts))}`,
+    confirmation = `\naudit-bound ${origin}\n`,
+    connected = {},
+    open = mock.fn(() => connected),
+    /** @type {Array<() => void>} */
+    cleanups = [],
+    {stderr} = stdio(),
+    socket = nodeTab(
+      {
+        after: cleanup => {
+          cleanups.push(cleanup)
+        }
+      },
+      stderr,
+      open
+    )
+  assert.ok(stderr)
+  stderr.emit('data', confirmation)
+  stderr.emit('end')
+  assert.notEqual(socket(origin), connected)
+  assert.equal(open.mock.callCount(), 0)
+  for (const cleanup of cleanups) {
+    cleanup()
+  }
+  assert.equal(stderr.listenerCount('data'), 0)
+})
 await test('only a bind collision on the selected MCP port warrants another pairing attempt', () => {
   const port = Math.max(...mcpPorts),
     content = [{text: `MCP port ${String(port)} is already in use. Keep the saved pairing.`, type: 'text'}]
