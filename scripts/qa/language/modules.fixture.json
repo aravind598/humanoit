@@ -80,6 +80,8 @@
       "tests/platform/rig-map-copy.test.mjs": [5, 6, 7],
       "tests/platform/character-maps.test.mjs": [6, 7],
       "tests/platform/character-maps-neighbor.test.mjs": [5, 6, 7],
+      "tests/platform/rig-motion.test.mjs": [6, 7],
+      "tests/platform/rig-motion-copy.test.mjs": [5, 6, 7],
       "src/automation/garment-import.js": [5, 6, 7],
       "src/automation/garment-import-copy.js": [5, 6, 7]
     },
@@ -128,6 +130,8 @@
       "tests/platform/project-parts-cli-copy.test.mjs": [1, 2, 3, 4, 5, 8, 9],
       "tests/platform/part-source.test.mjs": [2, 3, 4, 5, 8, 9],
       "tests/platform/part-source-copy.test.mjs": [1, 2, 3, 4, 5, 8, 9],
+      "tests/platform/rig-motion.test.mjs": [3, 4, 5, 8, 9],
+      "tests/platform/rig-motion-copy.test.mjs": [1, 2, 3, 4, 5, 8, 9],
       "tests/platform/rigid-seat.test.mjs": [2, 3, 4, 5, 8, 9],
       "tests/platform/rigid-seat-copy.test.mjs": [1, 2, 3, 4, 5, 8, 9],
       "tests/platform/unlisted.test.mjs": [1, 2, 3, 4, 5, 8, 9],
