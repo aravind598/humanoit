@@ -1383,12 +1383,16 @@ await test('long hair is drawn in three steps and comes off exactly', t => {
     }
     assert.deepEqual(flags, [
       [-1, true, false],
-      [-0.5, false, true],
-      [0, false, true]
+      [-0.5, false, false],
+      [0, false, false]
     ])
+    // Lit steps take no shadow and are shaded from the head's middle, or thin cards flicker.
+    for (const one of worn.slice(1)) {
+      assert.ok(one instanceof MeshPhysicalNodeMaterial && one.normalNode)
+    }
     assert.deepEqual([worn[0]?.colorWrite, worn[0]?.depthWrite, worn[1]?.depthWrite], [false, true, false])
-    // Set well back, or nearly coplanar cards cut each other off and flicker as the view turns.
-    assert.deepEqual([worn[0]?.polygonOffsetFactor, worn[0]?.polygonOffsetUnits], [1, 100])
+    // Just behind, so the lit step over the same cards passes.
+    assert.deepEqual([worn[0]?.polygonOffsetFactor, worn[0]?.polygonOffsetUnits], [0, 4])
     const freed = []
     for (const one of worn) {
       freed.push(t.mock.method(one, 'dispose'))
