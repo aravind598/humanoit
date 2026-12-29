@@ -22,6 +22,8 @@ The part packet command, `scripts/fit/rigid-parts.mts` (#134), reuses the wardro
 
 The staged MCP guide test, `tests/companion/mcp-guides.test.mjs` (#193), imports `stageShared` and `guidePaths` from parent directories. Besides `node:test` and `node:assert/strict`, it needs `node:fs/promises` and `node:os` to stage the companion in a temporary directory, and it uses async functions for the MCP client and top-level await to register the test. The SDK transport starts the server, so child process and HTTP imports stay checked.
 
+Only `tests/platform/rig-preview.test.mjs` (#400) uses `node:test` to isolate async preview and cancellation cases and `node:assert/strict` to verify rejected inputs, bind preservation and replay. Top-level await observes each asynchronous test registration in this ESM runner. The language fixtures check this path, its sibling and nested copies.
+
 The component audit test, `tests/platform/audit-mcp.test.mjs` (#229), and the playback observation test, `tests/platform/playback-mcp.test.mjs` (#230), have two exceptions on those exact paths. They import `node:test` and `node:assert/strict` as their runner and assertions; other Node builtins stay prohibited. They register their cases with top-level await because floating promises are prohibited. The language fixture also checks neighboring filenames and nested copies.
 
 Only `tests/platform/rig-motion.test.mjs` (#396) uses `node:test` for independent seek, interpolation and rejection cases and `node:assert/strict` to compare entire poses and match errors. Top-level await owns each ESM test promise so a failure cannot go unobserved. The language fixtures check this path, its sibling and nested copies.

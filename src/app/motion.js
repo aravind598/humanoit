@@ -21,6 +21,26 @@ import {voiceLibrary} from './voice-panel.js'
 import {performanceFps,maxPerformanceSeconds} from '../motion/performance-take.js'
 import './motion.css'
 
+function mappedPreview(){
+  if(typeof globalThis.location==='undefined'){return null}
+  if(new globalThis.URLSearchParams(globalThis.location.search).get('rig-preview')!=='1'){return null}
+  const trigger=globalThis.document.createElement('button')
+  trigger.type='button'
+  trigger.className='secondary fill'
+  trigger.textContent='Preview mapped GLBs'
+  const open=async()=>{
+    const {openRigPreview}=await import('../rig-preview/dialog.ts')
+    openRigPreview()
+    trigger.textContent='Preview mapped GLBs'
+  }
+  trigger.addEventListener('click',()=>{
+    open().catch(()=>{
+      trigger.textContent='Preview unavailable. Retry'
+    })
+  })
+  return trigger
+}
+
 /** @type {(motion: unknown) => motion is {stop: (redraw: boolean, cancel: boolean, endImport: boolean) => void}} */
 const canStop = motion => typeof motion === 'object' && motion !== null && 'stop' in motion && typeof motion.stop === 'function'
 /** Setup stops playback, but only a new project ends a pending Library import. @type {(editor: unknown, continuing: unknown, newProject: unknown) => void} */
@@ -725,6 +745,7 @@ export function motionPlayback(ctx){
           // Voice returned above, so Library is the only page left.
           area.append(prompts(),div('pad stack',button('Import GLB, FBX or bake',addFile,'FileUp','secondary fill'),
             button('Import SOMA-X motion',addSoma,'FileUp','secondary fill','Open a local .soma.json body clip'),
+            mappedPreview(),
             info('SOMA-X previews each frame as a kept pose. Dynamics affects the display only.')))
         }
       }
