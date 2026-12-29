@@ -52,6 +52,10 @@ The editor checks the loaded character profile and relevant attachments before e
 | MetaHuman Speech models and face mapping | Check the agreement supplied with the local speech package, including [publisher terms](public/licenses/Unreal-Engine.txt) for covered technology. |
 | Cloth baking | The separately installed [NeDO Blender integration](https://github.com/Ni-zav/nedo-blender/blob/50feb2ca5fa6e9c20010ca0a78c32f7b3c757720/THIRD_PARTY_NOTICES.md) uses GPL-3.0-or-later and documents Apache-2.0 upstream components. On Windows, setup downloads its official [prebuilt accelerator](https://pypi.org/project/nedo-blender-native/1.6.2/) and the MIT-licensed [Zig compiler](https://github.com/ziglang/zig/blob/master/LICENSE) from PyPI. Humanoit distributes neither. [NeDO-Metal](https://github.com/eDeveloperOZ/NeDO-Metal/blob/6322482fb651c9f0c5016c982587b8d3acc442a2/LICENSE) uses Apache 2.0. The optional CUDA graph path uses a user-installed [PyTorch](https://github.com/pytorch/pytorch/blob/main/LICENSE) (BSD-style license); no PyTorch or CUDA binaries are bundled. |
 
+## Optional desktop window
+
+The [desktop window](docs/desktop.md) uses Electron 45.8.2 (MIT), downloaded by npm into `desktop/node_modules`. Humanoit does not redistribute it. Its licence is in `desktop/node_modules/electron/LICENSE`, and the Chromium notices are in `desktop/node_modules/electron/dist/LICENSES.chromium.html`. Keep both with any copy you pass on.
+
 ## Optional Photo Studio
 
 The [local viewer](docs/photo-studio.md) uses separately installed MIT packages. No bundled copy or Blender executable is supplied. Retain the following notices when redistributing a viewer bundle.

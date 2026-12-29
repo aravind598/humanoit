@@ -7,7 +7,7 @@ import {materialAudit, requestedLimits} from './diagnostic-schema.js'
 import {z} from 'zod'
 
 /**
- * @typedef {Readonly<{attachment?: Readonly<{joint: string, maxDistance: number, vertex: number}>, jointMargin?: number, minThickness?: number, shoulderTolerance?: number, waistHipRange?: readonly [number, number]}>} Limits
+ * @typedef {Readonly<{attachment?: Readonly<{joint: string, maxDistance: number, vertex: number}> | undefined, jointMargin?: number | undefined, minThickness?: number | undefined, shoulderTolerance?: number | undefined, waistHipRange?: readonly [number, number] | undefined}>} Limits
  * @typedef {Readonly<{shoulderHeightDelta?: number, waistHipRatio?: number | null}>} Body - Empty when unmeasured.
  * @typedef {Readonly<{index?: unknown, rig?: unknown, world: Readonly<ArrayLike<number>>}>} Collected
  * @typedef {Readonly<{id: string, read?: unknown, vertices?: unknown}>} Item

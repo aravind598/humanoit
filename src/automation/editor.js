@@ -2,6 +2,7 @@ import {moduleFailure} from '../platform/module-errors.js'
 import {commands,permission,state,wizardNeedsFiles} from './protocol.js'
 import {editRegion} from '../clothing/wardrobe.js'
 import {CommandError} from './errors.js'
+import {recordedLoaders} from './undo-credit.ts'
 export {CommandError}
 const handlers={
   variation:()=>import('./variation.js'),
@@ -20,6 +21,8 @@ const handlers={
   headfit:()=>import('./headfit.js'),
   fit:()=>import('./fit.js')
 }
+// Each tool module records the Undo step its command adds, and `undo` joins the list.
+Object.assign(handlers, recordedLoaders(handlers))
 const fitCleanups=new Set()
 export function clearPendingFit(ctx){for(const cleanup of fitCleanups)cleanup(ctx)}
 

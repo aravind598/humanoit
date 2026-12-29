@@ -305,8 +305,8 @@ for (const {exceeded, limit} of fixture.command.attachments) {
     frame = z.looseObject({components: components.optional(), time: z.number()}),
     answer = z.looseObject({components, frames: z.array(frame).optional()})
   /**
-   * @typedef {Readonly<{bounds?: unknown, codes?: readonly string[], contact?: boolean | null, degenerateFaces?: number | null, maxEdgeLengthChange?: number | null, role?: string | null, sampledDepth?: number | null, unavailable?: string, unknown?: readonly string[]}>} Part
-   * @typedef {Readonly<{components: readonly Part[], frames?: ReadonlyArray<Readonly<{components?: readonly Part[], time: number}>>}>} Answer
+   * @typedef {Readonly<{bounds?: unknown, codes?: readonly string[] | undefined, contact?: boolean | null | undefined, degenerateFaces?: number | null | undefined, maxEdgeLengthChange?: number | null | undefined, role?: string | null | undefined, sampledDepth?: number | null | undefined, unavailable?: string | undefined, unknown?: readonly string[] | undefined}>} Part
+   * @typedef {Readonly<{components: readonly Part[], frames?: ReadonlyArray<Readonly<{components?: readonly Part[] | undefined, time: number}>> | undefined}>} Answer
    */
   /**
    * @param {object} query - Command query.

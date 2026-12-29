@@ -11,29 +11,78 @@ The strict ESLint rules and type checking block, so they are not style and are n
 
 ## Refresh the numbers
 
-Run this from the root of a clean checkout with Node 24. It takes under a minute after the install. It stages two temporary files and removes them at the end. It prints the table rows. The Oxfmt count is the number of lines in `/tmp/oxfmt.txt`, and the file count is the number of NUL bytes in `/tmp/modules`.
+From the repository root, use Bash, Git, npm and Node 24. Start with a clean checkout. The recipe reads the Git index, copies the tracked files into a unique directory and installs the pinned review tools there. Only that copy loses the path overrides. The [language helpers](../scripts/qa/language/oxc.mts) stage their own configs and check each batch.
 
-```sh
-set -e
-npm ci --ignore-scripts --prefix scripts/qa/language
-cp scripts/qa/language/audit.json tsconfig.json
-node -e "const fs = require('node:fs'); const policy = require('./scripts/qa/language/oxlint.json'); delete policy.overrides; fs.writeFileSync('.humanoit-review.json', JSON.stringify(policy))"
-git ls-files -z -- '*.js' '*.mjs' '*.cjs' '*.jsx' '*.ts' '*.mts' '*.cts' '*.tsx' > /tmp/modules
-PATH="$PWD/scripts/qa/language/node_modules/.bin:$PATH" xargs -0 -s 1000000 -a /tmp/modules node scripts/qa/language/node_modules/oxlint/bin/oxlint --threads=4 --no-ignore --disable-nested-config --format=json --type-aware --config .humanoit-review.json -- > /tmp/oxlint.json || test $? -eq 123
-xargs -0 -s 1000000 -a /tmp/modules node scripts/qa/language/node_modules/oxfmt/bin/oxfmt -c scripts/qa/language/format.mts --threads=4 --list-different -- > /tmp/oxfmt.txt || test $? -eq 123
-node -e "
-const style = new Set(require('./scripts/qa/language/style.json'))
-const rules = new Map()
-for (const {code, filename} of require('/tmp/oxlint.json').diagnostics) {
-  if (!style.has(code)) continue
-  const rule = rules.get(code) ?? {count: 0, files: new Set()}
-  rule.count += 1
-  rules.set(code, rule)
-  rule.files.add(filename)
+The command prints the module and formatter counts followed by the table rows. To keep the report, redirect the closing `)` to a new file outside the checkout. The temporary directory is removed on exit, including errors and handled interruptions.
+
+```bash
+(
+set -eu
+test -z "$(git rev-parse --show-prefix)"
+git diff --quiet
+for file in tsconfig.json .humanoit-review.json; do
+  if [[ -e "$file" || -L "$file" ]]; then
+    printf 'Leave existing %s in place. Use a clean checkout.\n' "$file" >&2
+    exit 1
+  fi
+done
+
+root=$PWD
+work=$(mktemp -d .style-debt.XXXXXXXX)
+cleanup() {
+  status=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  if ! { cd "$root" && [[ $work == .style-debt.???????? && ! -L $work ]] && rm -r -- "$work"; }; then
+    printf 'Check the temporary directory %s\n' "$work" >&2
+    if (( status == 0 )); then status=1; fi
+  fi
+  exit "$status"
 }
-for (const [code, {count, files}] of [...rules].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))) console.log('| \`' + code + '\` | ' + count + ' | ' + files.size + ' |')
-"
-rm tsconfig.json .humanoit-review.json
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+git ls-files -z -- '*.js' '*.mjs' '*.cjs' '*.jsx' '*.ts' '*.mts' '*.cts' '*.tsx' > "$work/modules"
+git -c core.autocrlf=false checkout-index --all --prefix="$work/tree/"
+cd "$work/tree"
+npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/qa/language >&2
+GOMAXPROCS=4 RAYON_NUM_THREADS=4 node --input-type=module <<'NODE'
+import {readFileSync, writeFileSync} from 'node:fs'
+import {formatting, lint} from './scripts/qa/language/oxc.mts'
+import policy from './scripts/qa/language/oxlint.json' with {type: 'json'}
+import codes from './scripts/qa/language/style.json' with {type: 'json'}
+
+// Only the disposable copy measures all rules without path overrides.
+delete policy.overrides
+writeFileSync('scripts/qa/language/oxlint.json', JSON.stringify(policy))
+const modules = readFileSync('../modules', 'utf8').split('\0').filter(Boolean)
+if (!modules.length) throw Error('No tracked modules')
+const style = new Set(codes)
+const rules = new Map()
+let different = 0
+// Bound both the command length and the size of each JSON report.
+const batch = 128
+for (let start = 0; start < modules.length; start += batch) {
+  const results = lint(process.cwd(), modules.slice(start, start + batch))
+  for (const [file, issues] of results) {
+    if ((await formatting(file, readFileSync(file, 'utf8'))).length) different++
+    for (const {code} of issues) {
+      if (!style.has(code)) continue
+      const rule = rules.get(code) ?? {count: 0, files: new Set()}
+      rule.count++
+      rule.files.add(file)
+      rules.set(code, rule)
+    }
+  }
+}
+console.log('Tracked modules:', modules.length, 'Oxfmt would change:', different)
+for (const [code, {count, files}] of [...rules].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))) {
+  console.log('| `' + code + '` | ' + count + ' | ' + files.size + ' |')
+}
+NODE
+)
 ```
 
 ## Unmet Oxlint style rules

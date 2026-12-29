@@ -1,5 +1,6 @@
 import {commands} from './protocol.js'
 import {CommandError, clearPendingFit, runEditorCommand} from './editor.js'
+import {credit, forgetCredits, recordFor} from './undo-credit.ts'
 
 type Fields = Record<string, unknown>
 interface Request {
@@ -42,6 +43,7 @@ const isCommand = (name: unknown): name is keyof typeof commands =>
       session.wizard.abort()
     }
     if (revoked === 'control') {
+      forgetCredits()
       garments.abort()
       garments = new globalThis.AbortController()
     }
@@ -51,10 +53,14 @@ const isCommand = (name: unknown): name is keyof typeof commands =>
     if (!isFields(session)) {
       throw new TypeError('Missing editor session.')
     }
-    const {access, capture, files} = session,
+    const {access, capture, files, socket} = session,
       {args, name, progress, signal} = request,
-      options = {capture, files, progress, signal, transfer: lifetime(session, name)},
-      result: unknown = await runEditorCommand(editor, access, name, args, options)
+      options = {capture, files, progress, signal, transfer: lifetime(session, name)}
+    recordFor(socket)
+    // A tool without a module edits before this returns, so record around the call too.
+    const result: unknown = await credit(editor, name, () =>
+      runEditorCommand(editor, access, name, args, options)
+    )
     if (!isFields(result)) {
       throw new TypeError('Invalid editor result.')
     }

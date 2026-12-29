@@ -11,6 +11,8 @@ import runtime from '../../services/epic-runtime.json' with {type:'json'}
 import tables from '../../services/epic-tables.json' with {type:'json'}
 import files from '../../services/pack-files.json' with {type:'json'}
 import pins from '../../services/character-pins.json' with {type:'json'}
+import {sandMovementFilter} from '../../src/head/body-surface.js'
+import {HEAD} from '../../src/head/archive.js'
 import {makeupTypes} from '../../src/portrait/makeup.js'
 import {lashTypes} from '../../src/portrait/head-properties.js'
 
@@ -46,6 +48,25 @@ test('the editor provides the makeup, lash, dental and eye previews',async()=>{
     assert.equal(bytes.toString('ascii',8,12),'WEBP',path)
   }
   assert.ok(!Object.keys(pins.inputs).some(name=>/^T_(EyePreset_|HairColorImage)/.test(name)))
+
+  // Original synthetic template includes a portrait, collar seam and body vertex.
+  await test('Sand retains body and collar movement, not unrelated portrait edits',()=>{
+    const anchor=new Float32Array((HEAD+1)*3)
+    for(let i=1;i<HEAD*3;i+=3){
+      anchor[i]=1.6
+    }
+    anchor[1]=1.4
+    const body={engine:'epic',anchor}
+    for(const type of ['sandTop','sandShorts']){
+      const relevant=sandMovementFilter(body,{type},anchor)
+      assert.ok(relevant)
+      assert.equal(relevant(0),true)
+      assert.equal(relevant(3),false)
+      assert.equal(relevant(HEAD*3),true)
+    }
+    assert.equal(sandMovementFilter(body,{type:'projectGarment'},anchor),undefined)
+    assert.equal(sandMovementFilter(body,{type:'sandTop'},anchor.subarray(3)),undefined)
+  })
 })
 
 test('the retired surface route cannot install or expose old palettes and masks',async t=>{
