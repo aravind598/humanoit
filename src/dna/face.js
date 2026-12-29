@@ -10,6 +10,7 @@ import {polygonNormals,transfer} from './geometry.js'
 import {displayName,settings,hash} from './state.js'
 import {fitEyes} from './face-eyes.js'
 import {checkSmoothing} from '../head/smoothing.js'
+import {importUnrealFace,isFace} from './unreal59-face.ts'
 
 const key='forma.face.v1',bones=870
 const active=['head','teeth',null,'eyeLeft','eyeRight',null,'eyelashes']
@@ -296,6 +297,7 @@ export async function importFaceDNA(b,file,{headOptions,inspect=false}={}){
   return faceTask(async()=>{
     const bytes=await fileBytes(file)
     const {version,layers}=directory(bytes)
+    if(await isFace(layers)){return importUnrealFace(b,file,bytes,layers,headOptions,inspect)}
     const desc=descriptor(layers.get('desc').payload,8)
     const t=import.meta.env?.HUMANOIT_PROFILE_ONLY
       ?await (await import('./import-layout.js')).faceImportLayout(layers):await assembly()

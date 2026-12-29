@@ -1,5 +1,6 @@
 import {Plane,Raycaster,Vector2,Vector3} from 'three'
 import {supportsTool,surfaceFamily} from './definitions.js'
+import {picking} from './surface-attach.ts'
 
 // Work in the figure's local space. The comparison view translates its group.
 // Capture only a hit on visible clothing so empty space retains orbit and pan.
@@ -52,6 +53,7 @@ export function bindGarmentGestures(ctx,ui){
     canvas.toggleAttribute('data-repair-hit',!!repairable)
   }
   function down(e){
+    if(picking(ctx)){return}
     if(drag||ctx.pending||e.button!==0||e.altKey||e.shiftKey||e.metaKey||e.ctrlKey||!enabled())return
     clearHover()
     const hit=target(e)

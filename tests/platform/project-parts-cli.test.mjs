@@ -2,6 +2,7 @@ import {mkdir, mkdtemp, readFile, rm, stat, symlink, truncate, writeFile} from '
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import {inspectGLB} from '../../scripts/inspect-glb.mjs'
+import {review} from '../../scripts/fit/part-review.config.ts'
 import {linearPng} from '../../src/platform/linear-png.js'
 import {normalizeWardrobe} from '../../src/clothing/wardrobe.js'
 import os from 'node:os'
@@ -199,8 +200,22 @@ try {
     const verifyMatching = async (name, pair) => {
       const output = `${scratch}/matching-${name}.garment.json`,
         result = run([pair.rest, 'join', pair.part, 'head', label, output, whole])
-      assert.deepEqual([result.status, result.stderr], [0, ''])
+      assert.deepEqual(
+        [result.status, result.stderr],
+        [0, 'Add --smooth-seam to shade across the cut as the whole surface did.\n']
+      )
       assert.deepEqual(JSON.parse(result.stdout), {openEdges: 0, splitIdentity: 'matching'})
+      // The option adds its count to the report and writes one part, which replaces a worn layer.
+      const merged = `${scratch}/smoothed-${name}.garment.json`,
+        smoothed = run([pair.rest, 'join', pair.part, 'head', label, merged, whole, '--smooth-seam'])
+      assert.deepEqual([smoothed.status, smoothed.stderr], [0, ''])
+      assert.equal(Number(Reflect.get(JSON.parse(smoothed.stdout), 'sharedVertices')) > 0, true)
+      const text = await readFile(merged, 'utf8'),
+        [layer] = parsePacket(text).items,
+        worked = reopen({items: [{...layer, id: 'worn'}], selected: 'worn', version: 1}),
+        replaced = await startReplacement(worked)(new globalThis.File([text], 'joined.garment.json'))
+      assert.equal(layer.geometry.parts.length, 1)
+      assert.deepEqual(Reflect.get(replaced.items[0] ?? {}, 'geometry'), layer.geometry)
       const joined = await readFile(output, 'utf8')
       assert.deepEqual(trianglesOf(joined), expected)
       // Check both components through selected replacement and an original-packet restore.
@@ -227,7 +242,7 @@ try {
       output = `${scratch}/rejoined-component.garment.json`
     assert.equal(run([...rebuiltWords, rebuilt]).status, 0)
     const result = run([a.rest, 'join', rebuilt, 'head', label, output, whole])
-    assert.deepEqual([result.status, result.stderr], [0, ''])
+    assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(JSON.parse(result.stdout), {openEdges: 0, splitIdentity: 'unchecked'})
     assert.deepEqual(
       trianglesOf(await readFile(output, 'utf8')),
@@ -242,7 +257,6 @@ try {
   // A pair of opposite triangles is not a closed replacement, even if every edge is paired.
   {
     const points = list('0 0 0 30 0 0 0 30 0'),
-      rim = `${scratch}/duplicate-rim.garment.json`,
       whole = `${scratch}/duplicate-whole.garment.json`,
       tetrahedron = [...points, ...list('0 0 30')],
       /** @type {(region: string, positions: readonly number[], indices: readonly number[], uv?: readonly number[]) => string} */
@@ -265,8 +279,11 @@ try {
           version: 1
         }),
       bottom = packet('bottom', points, list('0 2 1')),
+      sideFaces = list('0 1 3 0 3 2 1 2 3'),
+      sides = packet('sides', tetrahedron, sideFaces),
+      thin = [...points, ...list('0 -0.005 0')],
       original = packet('original', tetrahedron, list('0 2 1 0 1 3 0 3 2 1 2 3')),
-      /** @type {readonly Readonly<{name: string, part: string, reason: string | null, whole?: string}>[]} */
+      /** @type {readonly Readonly<{name: string, part: string, reason: string | null, remainder?: string, whole?: string}>[]} */
       cases = [
         {
           name: 'opposite',
@@ -291,19 +308,40 @@ try {
           reason: 'duplicates a remainder triangle'
         },
         {name: 'same-winding', part: packet('same', points, list('0 2 1')), reason: 'same way'},
+        // The flap survives in the packet even when the 0.01 mm seam check collapses it.
+        {
+          name: 'third-use',
+          part: sides,
+          reason: 'not manifold',
+          remainder: packet('base', thin, list('0 2 1 0 1 3'))
+        },
+        {
+          name: 'outside-tolerance',
+          part: sides,
+          reason: 'boundaries do not match',
+          remainder: packet('base', [...points, ...list('0 -0.011 0')], list('0 2 1 0 1 3'))
+        },
+        // Move the cap to the flap tip so only the two bottom faces traverse 1→0.
+        {
+          name: 'reversed-flap',
+          part: packet('sides', tetrahedron.with(1, -0.005), sideFaces),
+          reason: 'same way',
+          remainder: packet('base', thin, list('0 2 1 1 0 3'))
+        },
         {
           name: 'valid-sides',
-          part: packet('sides', tetrahedron, list('0 1 3 0 3 2 1 2 3')),
+          part: sides,
           reason: null,
           whole
         }
       ]
-    await Promise.all([writeFile(rim, bottom), writeFile(whole, original)])
+    await writeFile(whole, original)
     await Promise.all(
-      cases.map(async ({name, part, reason, whole: surface}) => {
+      cases.map(async ({name, part, reason, remainder = bottom, whole: surface}) => {
         const source = `${scratch}/duplicate-${name}.garment.json`,
+          rim = `${scratch}/duplicate-${name}-rim.garment.json`,
           output = `${scratch}/duplicate-${name}-joined.garment.json`
-        await writeFile(source, part)
+        await Promise.all([writeFile(rim, remainder), writeFile(source, part)])
         const result = run([
           rim,
           'join',
@@ -314,16 +352,17 @@ try {
           ...(surface === undefined ? [] : [surface])
         ])
         if (reason === null) {
-          assert.deepEqual([result.status, result.stderr], [0, ''])
+          assert.equal(result.status, 0, result.stderr)
           assert.deepEqual(JSON.parse(result.stdout), {openEdges: 0, splitIdentity: 'unchecked'})
           const wardrobe = reopen(JSON.parse(await readFile(output, 'utf8')))
-          assert.partialDeepStrictEqual(wardrobe.items[0], {
-            geometry: {
-              parts: [
-                {indices: list('0 2 1'), positions: points},
-                {indices: list('0 1 3 0 3 2 1 2 3'), positions: tetrahedron}
-              ]
-            }
+          // Verify both uses of the saved edge by position: 1→0 below and 0→1 in the sides.
+          assert.deepEqual(wardrobe.items[0]?.geometry, {
+            anchor: 'head',
+            parts: [
+              {indices: list('0 2 1'), positions: points, region: 'bottom'},
+              {indices: sideFaces, positions: tetrahedron, region: 'sides'}
+            ],
+            version: 1
           })
         } else {
           assert.notEqual(result.status, 0, name)
@@ -331,9 +370,9 @@ try {
           await assert.rejects(readFile(output), {code: 'ENOENT'})
         }
         assert.equal(await readFile(source, 'utf8'), part)
+        assert.equal(await readFile(rim, 'utf8'), remainder)
       })
     )
-    assert.equal(await readFile(rim, 'utf8'), bottom)
     assert.equal(await readFile(whole, 'utf8'), original)
   }
   // Plain, mirrored, fitted and unmapped exports in native units. The source stays unchanged.
@@ -616,6 +655,132 @@ try {
     )
   }
 
+  // A neighboring untextured square may share storage, but not the addressed texture binding.
+  {
+    const id = 'node:0/primitive:0',
+      clamp = 33_071,
+      mirrorRepeat = 33_648,
+      positions = new Uint8Array(
+        new Float32Array(list('0 0 0 0.5 0 0 0.5 0.5 0 0 0.5 0 1 0 0 1.5 0 0 1.5 0.5 0 1 0.5 0')).buffer
+      ),
+      unit = list('0 0 1 0 1 1 0 1'),
+      safe = list('0.25 0.25 0.75 0.25 0.75 0.75 0.25 0.75'),
+      image = linearPng(new Uint8Array(8 * 4 * 3).fill(127), 8, 4, 3),
+      /** @type {(layout: Readonly<{shared: boolean, edge?: boolean, shifted?: boolean, invalidNeighbor?: boolean}>) => Uint8Array} */
+      squares = ({shared, edge = false, shifted = false, invalidNeighbor = false}) => {
+        const uv = new Uint8Array(
+            new Float32Array([
+              ...(edge ? unit : safe),
+              ...(invalidNeighbor ? [Number.NaN, ...unit.slice(1)] : unit)
+            ]).buffer
+          ),
+          faces = new Uint8Array(list(shared ? '0 1 2 0 2 3 4 5 6 4 6 7' : '0 1 2 0 2 3 0 1 2 0 2 3')),
+          stream = new Uint8Array([...positions, ...uv, ...faces, ...image]),
+          count = shared ? 8 : 4,
+          transform = shifted ? {extensions: {KHR_texture_transform: {offset: [0, 0.25]}}} : {}
+        return writeGlb(
+          {
+            accessors: [
+              {bufferView: 0, componentType: 5126, count, type: 'VEC3'},
+              {bufferView: 1, componentType: 5126, count, type: 'VEC2'},
+              {bufferView: 2, componentType: 5121, count: 6, type: 'SCALAR'},
+              {bufferView: 2, byteOffset: 6, componentType: 5121, count: 6, type: 'SCALAR'},
+              ...(shared
+                ? []
+                : [
+                    {
+                      bufferView: 0,
+                      byteOffset: positions.length / 2,
+                      componentType: 5126,
+                      count: 4,
+                      type: 'VEC3'
+                    },
+                    {bufferView: 1, byteOffset: uv.length / 2, componentType: 5126, count: 4, type: 'VEC2'}
+                  ])
+            ],
+            asset: {version: '2.0'},
+            bufferViews: [
+              {buffer: 0, byteLength: positions.length},
+              {buffer: 0, byteLength: uv.length, byteOffset: positions.length},
+              {buffer: 0, byteLength: faces.length, byteOffset: positions.length + uv.length},
+              {buffer: 0, byteLength: image.length, byteOffset: positions.length + uv.length + faces.length}
+            ],
+            buffers: [{byteLength: stream.length}],
+            extensionsUsed: shifted ? ['KHR_texture_transform'] : [],
+            images: [{bufferView: 3, mimeType: 'image/png'}],
+            materials: [{pbrMetallicRoughness: {baseColorTexture: {index: 0, ...transform}}}],
+            meshes: [
+              {
+                primitives: [
+                  {attributes: {POSITION: 0, TEXCOORD_0: 1}, indices: 2, material: 0},
+                  {attributes: {POSITION: shared ? 0 : 4, TEXCOORD_0: shared ? 1 : 5}, indices: 3}
+                ]
+              }
+            ],
+            nodes: [{mesh: 0}],
+            samplers: [{wrapS: clamp, wrapT: shifted ? mirrorRepeat : clamp}],
+            scene: 0,
+            scenes: [{nodes: [0]}],
+            textures: [{sampler: 0, source: 0}]
+          },
+          stream
+        )
+      },
+      /** @type {(name: string, bytes: Readonly<Iterable<number>>, refusal?: Readonly<RegExp>) => Promise<void>} */
+      checkWrap = async (name, bytes, refusal) => {
+        const source = `${scratch}/wrap-${name}.glb`,
+          output = `${scratch}/wrap-${name}.garment.json`,
+          partId = String(/p[\da-f]{16}-\d+/u.exec(JSON.stringify(inspectGLB(bytes, {id})))),
+          mask = JSON.stringify({id: partId, faces: [0]}),
+          request = new Uint8Array([
+            ...bytes,
+            ...new globalThis.TextEncoder().encode(JSON.stringify({id, mask}))
+          ]),
+          words = [source, id, partId, 'head', 'Panel', output]
+        assert.match(partId, /^p[\da-f]{16}-\d+$/u)
+        await writeFile(source, new Uint8Array(bytes))
+        const {status, stderr} = run(words)
+        if (refusal === undefined) {
+          assert.doesNotThrow(
+            () => {
+              assert.equal(review(request), JSON.stringify({rest: 1, selected: 1, sharedVertices: 2}))
+            },
+            `CLI status ${String(status)}: ${stderr}`
+          )
+          assert.equal(status, 0, stderr)
+          const packet = await readFile(output, 'utf8')
+          assert.partialDeepStrictEqual(reopen(JSON.parse(packet)).items[0], {
+            geometry: {
+              parts: [
+                {
+                  indices: list('0 1 2 0 2 3'),
+                  region: partId,
+                  uv: list('250 750 750 750 750 250 250 250'),
+                  positions: list('0 0 0 500 0 0 500 500 0 0 500 0')
+                }
+              ]
+            }
+          })
+          assert.equal(run(words).status, 1, 'create-only output')
+          assert.equal(await readFile(output, 'utf8'), packet)
+        } else {
+          assert.equal(status, 1)
+          assert.match(stderr, refusal)
+          assert.throws(() => review(request), refusal)
+          await assert.rejects(readFile(output), {code: 'ENOENT'})
+        }
+        assert.deepEqual(new Uint8Array(await readFile(source)), bytes, 'source unchanged')
+      }
+    await checkWrap('separate', squares({shared: false}))
+    await checkWrap('shared', squares({shared: true}))
+    await checkWrap('real-edge', squares({shared: true, edge: true}), /image edge/u)
+    await checkWrap('transformed-edge', squares({shared: true, shifted: true}), /image edge/u)
+    await checkWrap(
+      'invalid-unused',
+      squares({shared: true, invalidNeighbor: true}),
+      /Non-finite coordinates/u
+    )
+  }
   // An oversized texture is refused, or shrunk on request with a report. Its UVs reach the same colors.
   {
     const side = 512,
@@ -634,6 +799,27 @@ try {
       ),
       id = 'node:0/primitive:0',
       small = linearPng(even, side, side, 3),
+      wide = side + 1,
+      narrow = 4,
+      white = new Map([
+        [0, 255],
+        [128, 255],
+        [384, 255]
+      ]),
+      // Reference RGB coverage for output intervals of width 513/512 input texels.
+      weighted = new Map([
+        [0, 255],
+        [127, 64],
+        [128, 191],
+        [383, 191],
+        [384, 64]
+      ]),
+      /** @type {(width: number, height: number, vertical: boolean, levels: Readonly<ReadonlyMap<number, number>>) => Uint8Array} */
+      stripes = (width, height, vertical, levels) =>
+        Uint8Array.from({length: width * height * 3}, (_value, at) => {
+          const pixel = Math.floor(at / 3)
+          return levels.get(vertical ? Math.floor(pixel / width) : pixel % width) ?? 0
+        }),
       // The same pixels behind a text chunk that takes the file over the byte limit.
       text = globalThis.Buffer.from(`tEXt${'a'.repeat(1_200_000)}`),
       /** @type {readonly Readonly<{expected: Readonly<Iterable<number>>, image: Readonly<Iterable<number>>, size: string}>[]} */
@@ -659,6 +845,16 @@ try {
           expected: linearPng(new Uint8Array(side * 8 * 3).fill(100), side, 8, 3),
           image: jpeg,
           size: '512 x 8, was 520 x 8'
+        },
+        {
+          expected: linearPng(stripes(side, narrow, false, weighted), side, narrow, 3),
+          image: linearPng(stripes(wide, narrow, false, white), wide, narrow, 3),
+          size: '512 x 4, was 513 x 4'
+        },
+        {
+          expected: linearPng(stripes(narrow, side, true, weighted), narrow, side, 3),
+          image: linearPng(stripes(narrow, wide, true, white), narrow, wide, 3),
+          size: '4 x 512, was 4 x 513'
         }
       ]
     await Promise.all(
@@ -958,6 +1154,82 @@ try {
       version: 1
     })
   }
+  // --join-edges lists flat faces that share an edge position as one island. Every ID exports without it.
+  {
+    // Two cubes apart, every quad with its own four corners.
+    const quads = ['0132', '4675', '0451', '2376', '0264', '1573'],
+      points = [0, 0.5].flatMap(x =>
+        quads.flatMap(quad =>
+          Array.from(quad, Number).flatMap(corner => [
+            x + (corner % 2) / 4,
+            (Math.floor(corner / 2) % 2) / 4,
+            Math.floor(corner / 4) / 4
+          ])
+        )
+      ),
+      faces = Array.from({length: 12}, (_value, quad) =>
+        [0, 1, 2, 0, 2, 3].map(side => quad * 4 + side)
+      ).flat(),
+      shape = {points, uvs: Array.from({length: 96}, () => 0)},
+      bytes = model({}, false, faces, undefined, shape),
+      id = 'node:0/primitive:0',
+      owner = String(/p[\da-f]{16}-\d+/u.exec(JSON.stringify(inspectGLB(bytes, {id})))),
+      source = `${scratch}/cubes.glb`,
+      output = `${scratch}/cubes-refused.garment.json`,
+      /** @type {(text: string) => Readonly<{id: string, triangles: number}>} */
+      parseRow = JSON.parse,
+      /** @type {(args: readonly string[]) => Readonly<{note: string, rows: readonly Readonly<{id: string, triangles: number}>[]}>} */
+      listing = args => {
+        const {status, stderr, stdout} = run([source, id, owner, ...args])
+        assert.equal(status, 0, stderr)
+        return {
+          note: stderr,
+          rows: stdout
+            .trim()
+            .split('\n')
+            .map(line => parseRow(line))
+        }
+      }
+    await writeFile(source, bytes)
+    const apart = listing([]),
+      joined = listing(['--join-edges'])
+    assert.equal(apart.note, '')
+    assert.deepEqual(
+      apart.rows.map(row => row.triangles),
+      Array.from({length: 12}, () => 2)
+    )
+    assert.equal(joined.note, 'Faces that share an edge position were joined.\n')
+    assert.deepEqual(
+      joined.rows.map(row => row.triangles),
+      [12, 12]
+    )
+    for (const [at, row] of [joined.rows[1], apart.rows[1]].entries()) {
+      const region = String(row?.id),
+        file = `${scratch}/cubes-${String(at)}.garment.json`,
+        {status, stdout} = run([source, id, region, 'head', label, file])
+      assert.equal(status, 0, region)
+      assert.partialDeepStrictEqual(JSON.parse(stdout), {id: region, triangles: row?.triangles})
+    }
+    const words = [source, id, owner, 'head', label, output]
+    for (const {args, reason} of [
+      {args: words.with(2, `${owner}-m000000000000`), reason: /Unknown island/u},
+      {args: [...words, '--join-edges'], reason: /only to list/u},
+      {args: [source, 'join', source, 'head', label, output, '--join-edges'], reason: /only to list/u}
+    ]) {
+      const {status, stderr} = run(args)
+      assert.notEqual(status, 0, String(reason))
+      assert.match(stderr, reason)
+    }
+    const mask = `${scratch}/cubes.mask.json`,
+      proposed = run([source, id, owner, 'propose', '{"seed":0,"degrees":1}', mask, '--join-edges'])
+    assert.notEqual(proposed.status, 0)
+    assert.match(proposed.stderr, /only to list/u)
+    await Promise.all(
+      [output, mask].map(async file => {
+        await assert.rejects(readFile(file), {code: 'ENOENT'})
+      })
+    )
+  }
   // Join: split a seamless octahedron, change the top, put it back.
   {
     // Vertex 0 is the top and 5 the bottom. Faces 0 to 3 are the top half, wound outward.
@@ -1079,6 +1351,21 @@ try {
     const [restPiece] = rest.geometry.parts
     assert.ok(restPiece)
 
+    // An external edit can rename a part without moving the authored finish to the new key.
+    {
+      const changed = reshaped(part, () => ({region: 'patch'})),
+        original = JSON.stringify({items: [changed], version: 1}),
+        input = `${scratch}/renamed.garment.json`,
+        destination = `${scratch}/renamed-output.garment.json`
+      await writeFile(input, original)
+      const result = run([files.rest, 'join', input, 'head', 'Joined', destination])
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /geometry\.parts\[0\]\.region/u)
+      assert.equal(result.stdout, '')
+      await assert.rejects(stat(destination), {code: 'ENOENT'})
+      assert.equal(await readFile(input, 'utf8'), original)
+    }
+
     // The command: a changed interior leaves an exact remainder and two materials.
     const rebuilt = `${scratch}/rebuilt.garment.json`,
       output = `${scratch}/changed.garment.json`
@@ -1125,8 +1412,8 @@ try {
           sample.clone().jpeg().toBuffer(),
           sample.clone().webp().toBuffer()
         ]),
-        /** @type {(name: string, map: string, reason?: Readonly<RegExp>) => Promise<void>} */
-        checkTexture = async (name, map, reason) => {
+        /** @type {(name: string, map: string, reason?: Readonly<RegExp>, options?: readonly string[]) => Promise<void>} */
+        checkTexture = async (name, map, reason, options = []) => {
           const input = `${scratch}/${name}.garment.json`,
             destination = `${scratch}/${name}-joined.garment.json`,
             withTexture = {
@@ -1135,7 +1422,7 @@ try {
             },
             original = JSON.stringify({items: [withTexture], maps: [map], version: 1})
           await writeFile(input, original)
-          const result = run([files.rest, 'join', input, 'head', 'Joined', destination])
+          const result = run([files.rest, 'join', input, 'head', 'Joined', destination, ...options])
           if (reason) {
             assert.notEqual(result.status, 0)
             assert.match(result.stderr, reason)
@@ -1167,12 +1454,14 @@ try {
           )
         })
       )
-      const [png] = samples
-      await checkTexture(
-        'wrong-format',
-        `data:image/jpeg;base64,${png.toString('base64')}`,
-        /texture|image/iu
-      )
+      const [png] = samples,
+        wrongFormat = `data:image/jpeg;base64,${png.toString('base64')}`
+      await checkTexture('wrong-format', wrongFormat, /texture|image/iu)
+      // Seam smoothing must not publish an unreadable map or a success report either.
+      await checkTexture('wrong-format-smooth', wrongFormat, /texture|image/iu, [
+        files.whole,
+        '--smooth-seam'
+      ])
       assert.deepEqual(await meshesOf([files.rest, rebuilt]), inputs)
 
       // The joined packet replaces a worn layer and leaves its neighbor.
@@ -1200,6 +1489,91 @@ try {
       assert.deepEqual(triangleSet(same.pieces), triangleSet(whole.geometry.parts))
       assert.equal(same.openEdges, 0)
       assert.deepEqual([drifted.openEdges, drifted.pieces[0]], [0, restPiece])
+    }
+
+    // Welding vertices 0 and 3 exposes a cut in a malformed, initially closed remainder.
+    // There was no opposite rim to measure against, even though the nearby corners are 0.001 mm apart.
+    {
+      const closed = reshaped(rest, () => ({
+          indices: list('0 1 2 0 1 3 0 3 1 0 2 3 0 3 2 1 2 4 1 4 2'),
+          positions: list('0 0 0 30 0 0 0 30 0 0 0 0.005 30 30 0'),
+          uv: list('0 0 1 0 0 1 0 0 1 1')
+        })),
+        patch = reshaped(part, () => ({
+          indices: list('0 1 4 3 4 2'),
+          positions: list('0 0 0 30.001 0 0 0 30.001 0 0 0 0.005 100 100 0'),
+          uv: list('0 0 1 0 0 1 0 0 1 1')
+        })),
+        before = globalThis.structuredClone([closed, patch])
+      await assert.rejects(
+        join(closed, patch),
+        /2 in the remainder, 4 in the part\. Largest distance: Infinity mm/u
+      )
+      assert.deepEqual([closed, patch], before)
+    }
+
+    // Inside the search cube, but farther than the 0.01 mm snap radius along the diagonal.
+    {
+      const diagonal = nudged(nudged(part, 250, 1, 0.008), 250, 2, 0.008)
+      await assert.rejects(join(rest, diagonal), /Largest distance: 0\.011 mm/u)
+    }
+
+    // Two corners are 0.014 mm apart. The patch vertex at x = 0 is exactly between them.
+    // The first remainder corner wins the tie, even though its x is larger.
+    {
+      const base = reshaped(rest, () => ({
+          indices: list('0 2 1'),
+          positions: list('0.007 0 0 -0.007 0 0 30 20 0'),
+          uv: list('0 0 1 0 0 1')
+        })),
+        cap = reshaped(part, () => ({
+          indices: list('0 1 3 0 3 2 1 2 3'),
+          positions: list('0 0 0 -0.007 0 0 30 20 0 0 0 30'),
+          uv: list('0 0 1 0 0 1 1 1')
+        })),
+        joined = await join(base, cap)
+      assert.deepEqual(joined.pieces[0], base.geometry.parts[0])
+      assert.deepEqual(joined.pieces[1]?.positions, list('0.007 0 0 -0.007 0 0 30 20 0 0 0 30'))
+      assert.equal(joined.openEdges, 0)
+    }
+
+    // Both sides need measuring. Only the denser rim has vertices between the shared corners.
+    {
+      /** @type {(mesh: Readonly<Mesh>, count: number, height: number, gap?: number) => Mesh} */
+      const cone = (mesh, count, height, gap = 0) =>
+        reshaped(mesh, () => {
+          const radiusMm = 41,
+            steps = Array.from({length: count}, (_value, at) => at),
+            rim = steps.flatMap(step => {
+              const angle = (step * 2 * Math.PI) / count
+              return [radiusMm * Math.cos(angle), radiusMm * Math.sin(angle), gap]
+            })
+          return {
+            indices: steps.flatMap(step => {
+              const next = ((step + 1) % count) + 1
+              return height > 0 ? [0, step + 1, next] : [0, next, step + 1]
+            }),
+            positions: [0, 0, height, ...rim],
+            uv: Array.from({length: (count + 1) * 2}, () => 0)
+          }
+        })
+      // Radius 41 mm. The midpoint to its nearest corner is 2 × 41 × sin(π/32).
+      await assert.rejects(
+        join(cone(rest, 16, -12), cone(part, 32, 12)),
+        /16 in the remainder, 32 in the part\. Largest distance: 8\.037 mm/u
+      )
+      await assert.rejects(
+        join(cone(rest, 32, -12), cone(part, 16, 12)),
+        /32 in the remainder, 16 in the part\. Largest distance: 8\.037 mm/u
+      )
+      const lower = cone(rest, 512, -12)
+      await assert.rejects(
+        join(lower, cone(part, 512, 12, 0.025)),
+        /512 in the remainder, 512 in the part\. Largest distance: 0\.025 mm/u
+      )
+      const result = await join(lower, cone(part, 512, 12, 0.009))
+      assert.equal(result.openEdges, 0)
+      assert.deepEqual(result.pieces[0], lower.geometry.parts[0])
     }
 
     // Only the whole surface's own openings may stay open, on either side of the cut.
@@ -1583,6 +1957,164 @@ try {
       )
     )
     assert.deepEqual([...(await readFile(unit))], [...triangles], 'source unchanged')
+  }
+  // A source over the packet budget exports a side within it. An output over the budget writes nothing.
+  {
+    const id = 'node:0/primitive:0',
+      /**
+       * An isolated triangle, then a closed fan of segments faces, under a mirrored and moved node.
+       * @type {(segments: number, repeat?: number) => Readonly<{bytes: Readonly<Uint8Array>, corners: readonly number[], points: Readonly<ArrayLike<number>>, uvs: Readonly<ArrayLike<number>>}>}
+       */
+      dense = (segments, repeat = 0) => {
+        const points = Float32Array.from([
+            0.2,
+            0,
+            0,
+            0.22,
+            0,
+            0,
+            0.2,
+            0.02,
+            0,
+            0,
+            0,
+            0,
+            ...Array.from({length: segments}, (_value, at) => {
+              const angle = (at / segments) * Math.PI * 2
+              return [Math.cos(angle) * 0.1, Math.sin(angle) * 0.1, 0]
+            }).flat()
+          ]),
+          count = points.length / 3,
+          uvs = Float32Array.from({length: count * 2}, (_value, at) => (at % 2 ? 0.5 : at / 2 / count)),
+          fan = Array.from({length: segments}, (_value, at) => [3, 4 + at, 4 + ((at + 1) % segments)]).flat(),
+          faces = repeat ? Array.from({length: repeat}, () => [0, 1, 2]).flat() : [0, 1, 2, ...fan],
+          corners = new Uint32Array(faces),
+          stream = new Uint8Array([
+            ...new Uint8Array(points.buffer),
+            ...new Uint8Array(uvs.buffer),
+            ...new Uint8Array(corners.buffer)
+          ]),
+          first = points.byteLength,
+          second = uvs.byteLength,
+          third = corners.byteLength
+        return {
+          bytes: writeGlb(
+            {
+              accessors: [
+                {bufferView: 0, componentType: 5126, count, type: 'VEC3'},
+                {bufferView: 1, componentType: 5126, count, type: 'VEC2'},
+                {bufferView: 2, componentType: 5125, count: faces.length, type: 'SCALAR'}
+              ],
+              asset: {version: '2.0'},
+              bufferViews: [
+                {buffer: 0, byteLength: first},
+                {buffer: 0, byteLength: second, byteOffset: first},
+                {buffer: 0, byteLength: third, byteOffset: first + second}
+              ],
+              buffers: [{byteLength: stream.length}],
+              meshes: [{primitives: [{attributes: {POSITION: 0, TEXCOORD_0: 1}, indices: 2}]}],
+              nodes: [{mesh: 0, scale: [-1, 1, 1], translation: [0.5, 0.25, 0]}],
+              scene: 0,
+              scenes: [{nodes: [0]}]
+            },
+            stream
+          ),
+          corners: faces,
+          points,
+          uvs
+        }
+      },
+      /** @type {(text: string) => Readonly<{items: readonly [Readonly<{geometry: Readonly<{parts: readonly [Readonly<{indices: readonly number[], positions: readonly number[], uv: readonly number[]}>]}>}>]}>} */
+      parsePacket = JSON.parse,
+      /** @type {(name: string, bytes: Readonly<Iterable<number>>) => Promise<Readonly<{source: string, partId: string, mask: (name: string, faces: readonly number[], owner?: string) => Promise<string>}>>} */
+      save = async (name, bytes) => {
+        const source = `${scratch}/${name}.glb`,
+          data = Uint8Array.from(bytes),
+          partId = String(/p[\da-f]{16}-\d+/u.exec(JSON.stringify(inspectGLB(data, {id}))))
+        await writeFile(source, data)
+        return {
+          mask: async (file, faces, owner = partId) => {
+            await writeFile(`${scratch}/${file}.json`, JSON.stringify({faces, id: owner}))
+            return `${scratch}/${file}.json`
+          },
+          partId,
+          source
+        }
+      },
+      // The two rows of the issue: 40,000 and 40,001 source vertices.
+      rows = [39_996, 39_997].map(async segments => {
+        const {bytes, corners: faces, points, uvs} = dense(segments),
+          {mask, partId, source} = await save(`dense-${String(segments)}`, bytes),
+          chosen = await mask(`dense-${String(segments)}`, [0])
+        assert.equal(
+          review(
+            new Uint8Array([
+              ...bytes,
+              ...new globalThis.TextEncoder().encode(
+                JSON.stringify({id, mask: await readFile(chosen, 'utf8')})
+              )
+            ])
+          ),
+          JSON.stringify({rest: segments, selected: 1, sharedVertices: 0})
+        )
+        await Promise.all(
+          ['selected', 'rest'].map(async side => {
+            const output = `${scratch}/dense-${String(segments)}-${side}.garment.json`,
+              {status, stderr} = run([source, id, partId, 'head', label, output, chosen, side])
+            assert.equal(status, 0, stderr)
+            const text = await readFile(output, 'utf8')
+            reopen(JSON.parse(text))
+            const [part] = parsePacket(text).items[0].geometry.parts,
+              wanted = faces.slice(...(side === 'selected' ? [0, 3] : [3])),
+              // The node mirrors X, so the last two corners of every triangle swap.
+              order = Array.from(wanted, (_vertex, at) => Number(wanted[at + Number([0, 1, -1][at % 3])]))
+            assert.equal(part.positions.length / 3, new Set(order).size)
+            assert.deepEqual(
+              part.indices.flatMap(vertex =>
+                part.positions
+                  .slice(vertex * 3, vertex * 3 + 3)
+                  .concat(part.uv.slice(vertex * 2, vertex * 2 + 2))
+              ),
+              order.flatMap(vertex => {
+                const [x = 0, y = 0, z = 0] = [0, 1, 2].map(lane => Number(points[vertex * 3 + lane]))
+                return [
+                  Math.fround(0.5 - x) * 1000,
+                  Math.fround(y + 0.25) * 1000,
+                  z * 1000,
+                  Number(uvs[vertex * 2]) * 1000,
+                  Number(uvs[vertex * 2 + 1]) * 1000
+                ]
+              })
+            )
+          })
+        )
+        assert.deepEqual(new Uint8Array(await readFile(source)), bytes, 'source unchanged')
+      })
+    await Promise.all(rows)
+
+    const over = await save('over', dense(40_000).bytes),
+      many = await save('many', dense(3, 80_001).bytes),
+      head = await over.mask('over-head', [0]),
+      fan = await over.mask(
+        'over-fan',
+        Array.from({length: 40_000}, (_value, face) => face + 1)
+      ),
+      stale = await over.mask('over-stale', [0], many.partId),
+      output = `${scratch}/over.garment.json`,
+      /** @type {(file: Readonly<{source: string, partId: string}>, ...rest: readonly string[]) => string[]} */
+      words = (file, ...rest) => [file.source, id, file.partId, 'head', label, output, ...rest]
+    for (const {args, reason} of [
+      {args: words(over), reason: /40,000 vertices/u},
+      {args: words(over, head, 'rest'), reason: /40,000 vertices/u},
+      {args: words(over, fan, 'selected'), reason: /40,000 vertices/u},
+      {args: words(many), reason: /80,000 triangles/u},
+      {args: words(over, stale, 'selected'), reason: /Wrong or stale mask/u}
+    ]) {
+      const {status, stderr} = run(args)
+      assert.equal(status, 1, String(reason))
+      assert.match(stderr, reason)
+    }
+    await assert.rejects(readFile(output), {code: 'ENOENT'})
   }
 } finally {
   await Promise.all([

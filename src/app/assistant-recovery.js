@@ -1,4 +1,5 @@
 import {savedEngine} from './studio-presets.js'
+import {packRecoveryRow} from './packed-state.ts'
 
 // A tab reopens its own edits independently of the wizard graph. Only an
 // opaque key goes in history. Never store MCP settings or credentials here.
@@ -67,6 +68,7 @@ export function assistantRecovery(ctx,workspace,dirty,fingerprint,same=Object.is
       const state=ctx.frozen?ctx.frozen(true):ctx.snapshot(true)
       const row={updated:Date.now(),source:identity(origin,state),revision:revision(origin),state}
       if(!origin.file&&!origin.id)row.base=structuredClone(origin.state)
+      packRecoveryRow(row)
       await access('readwrite',store=>{
         if(sweep){
           // Closing a browser tab can leave an unreachable record behind.

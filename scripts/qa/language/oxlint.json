@@ -117,6 +117,17 @@
       }
     },
     {
+      "files": ["desktop/main.ts"],
+      "rules": {"import/no-nodejs-modules": ["warn", {"allow": ["node:child_process", "node:fs/promises"]}]}
+    },
+    {
+      "files": ["tests/platform/desktop.test.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
+        "node/no-top-level-await": "off"
+      }
+    },
+    {
       "files": ["scripts/editor-build.mjs"],
       "rules": {"import/no-nodejs-modules": ["warn", {"allow": ["node:crypto", "node:fs/promises", "node:path"]}]}
     },
@@ -339,6 +350,19 @@
       "rules": {
         "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}],
         "node/no-top-level-await": "off"
+      }
+    },
+    {
+      "files": ["tests/platform/audit-mcp-ready.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:diagnostics_channel"]}]
+      }
+    },
+    {
+      "files": ["tests/platform/mcp-lifecycle-hook.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:fs", "node:module"]}],
+        "node/no-sync": "off"
       }
     },
     {

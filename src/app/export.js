@@ -1,5 +1,6 @@
 import {editableFace,isCharacterFile,writeCharacterFile,writeRecords} from '../epic/package-writer.js'
 import {epicExportNotice} from '../epic/export-terms.js'
+import {checkMeshAction, checkSurfaceExport} from '../clothing/rigid-export.ts'
 import {confirmExport} from './download.js'
 import {characterNotice,usesCharacterPackage} from '../character/export-source.js'
 import {confirmHairExport,exportGroom,includeHairNotice} from '../hair-studio/export-terms.js'
@@ -47,6 +48,7 @@ export function placeAssemblyProject(files,project){
 export async function exportAsset(ctx,kind,save=download,{names=preference('boneNames'),textures=true,hair,cards,current=()=>true}={}){
   if(!isCharacterFile(kind)&&!['glb','obj','assembly','animation','game','csv','maps','faceMaps','faceCurves'].includes(kind))
     throw Error('Unsupported export format.')
+  checkMeshAction(ctx, kind)
   const notice=characterNotice(ctx.runtime?.root,ctx.s,kind)
   if(notice&&!await confirmExport(notice))return false
   if(!current())return false
@@ -55,7 +57,14 @@ export async function exportAsset(ctx,kind,save=download,{names=preference('bone
   if(!current())return false
   // Pass the decision through to the downloader. A .zip or .glb suffix
   // alone cannot identify which character resources the exporter used.
-  const deliver=(bytes,name,type)=>save(bytes,name,type,{covered:!!notice,kind:notice})
+  /** @param {unknown} bytes @param {string} name @param {string} type */
+  const deliver = async (bytes, name, type) => {
+    checkMeshAction(ctx, kind)
+    /** @type {Readonly<{covered: boolean, kind: unknown}>} */
+    const terms = {covered: Boolean(notice), kind: notice}
+    const saved = await save(bytes, name, type, terms)
+    return saved
+  }
   const run=()=>!current()?false:ctx.eyes ? ctx.eyes.still(()=>exportStill(ctx,kind,deliver,names,textures,hair,cards)) : exportStill(ctx,kind,deliver,names,textures,hair,cards)
   const inspecting=ctx.model?.head?.inspectTeeth||ctx.drawnDentalPose
   const restoreGroom=ctx.groomInspection?.suspend()
@@ -127,8 +136,10 @@ function exportOptions(ctx){
 // owns export permissions, suspending the preview and initiating the save.
 export async function packAssembly(ctx,options=exportOptions(ctx)){
   const {s,name,clothing,posedOptions,animationReport,reports}=options
+  checkSurfaceExport(s)
   const {glb}=await import('../studio/rig-export.js')
   const state=ctx.snapshot(true)
+  checkSurfaceExport(state)
   const project=await assemblyProjectFiles(state)
   const files={
     'measurements.csv':strToU8(measurements(ctx)),
@@ -215,6 +226,7 @@ export async function packAssembly(ctx,options=exportOptions(ctx)){
     'The preview image shows the studio camera at export time.',
     ...(usesCharacterPackage(ctx.runtime.root,s,'assembly')?epicExportNotice:[])
   ].join('\n'))
+  checkMeshAction(ctx, 'assembly')
   const archive=zipSync(files,{level:0})
   return {archive,nested:!!files['character.humanoit'],hasProject:!!files['project.json']}
 }

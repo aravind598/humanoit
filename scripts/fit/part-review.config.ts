@@ -20,7 +20,11 @@ const accepted = z.object({'content-type': z.literal('model/gltf-binary')}),
     next: z.number().nullable(),
     rows: z.array(z.looseObject({id: z.string()}))
   }),
-  reviewed = z.object({id: z.string(), mask: z.string().max(budget.maskBytes)}),
+  reviewed = z.object({
+    id: z.string(),
+    mask: z.string().max(budget.maskBytes),
+    proposal: z.boolean().optional()
+  }),
   /**
    * The inspector stays the only source of IDs, so the browser never recomputes them.
    * @param {Uint8Array} source - Complete GLB, held in memory only.
@@ -47,11 +51,18 @@ const accepted = z.object({'content-type': z.literal('model/gltf-binary')}),
     const bytes = z.instanceof(Uint8Array).parse(body),
       // A GLB states its own length in bytes 8 to 11. The reader refuses a wrong one.
       size = new DataView(bytes.buffer, bytes.byteOffset).getUint32(glbLength, true),
-      {id, mask} = reviewed.parse(JSON.parse(new globalThis.TextDecoder().decode(bytes.subarray(size)))),
+      {id, mask, proposal} = reviewed.parse(
+        JSON.parse(new globalThis.TextDecoder().decode(bytes.subarray(size)))
+      ),
       {id: partId} = named.parse(JSON.parse(mask)),
       {triangles} = readStaticPart(bytes.subarray(0, size), {id, partId}),
-      {rest, selected, sharedVertices} = splitFaces({partId, triangles: [...triangles]}, mask)
-    return JSON.stringify({rest: rest.length / 3, selected: selected.length / 3, sharedVertices})
+      {faces, rest, selected, sharedVertices} = splitFaces({partId, triangles: [...triangles]}, mask)
+    return JSON.stringify({
+      rest: rest.length / 3,
+      selected: selected.length / 3,
+      sharedVertices,
+      ...(proposal === true && {faces})
+    })
   },
   receive = async (request: Request, read: Reader): Promise<string> => {
     accepted.parse(request.headers)

@@ -18,8 +18,10 @@ import {BoxGeometry, BufferGeometry, Group, Mesh, MeshBasicMaterial, Orthographi
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 import assert from 'node:assert/strict'
+import {bindMessage} from './audit-mcp-address.mts'
 import {chooseBridgePort} from '../../companion/main.mjs'
 import {editorSession} from '../../src/automation/session.js'
+import {fiberState, lightFibers} from '../../src/portrait/fiber-light.js'
 import {highlightFaces, locateFaces} from '../../src/automation/quality-highlight.js'
 import {mcpPorts} from '../../companion/ports.mjs'
 import {mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js'
@@ -28,7 +30,7 @@ import test, {mock} from 'node:test'
 import {z} from 'zod'
 
 const anEntry = z.looseObject({layout: z.string().optional()}),
-  answer = z.looseObject({components: z.array(anEntry)}),
+  answer = z.looseObject({components: z.array(anEntry), findings: z.array(z.unknown())}),
   /** @type {(ctx: Editor, components: readonly Request[], access?: string) => Promise<unknown>} */
   audit = async (ctx, components, access = 'control') => {
     /** @type {unknown} */
@@ -236,18 +238,10 @@ const anEntry = z.looseObject({layout: z.string().optional()}),
   },
   /** @type {() => StdioClientTransport} */
   stdio = () => {
-    // Node 24 reports asyncEnd only after a successful listen. Keep stdout exclusively for MCP.
-    const announce = `import {subscribe} from 'node:diagnostics_channel'
-subscribe('tracing:net.server.listen:asyncEnd', ({server}) => {
-  const bound = server.address()
-  if (bound?.address === '127.0.0.1') {
-    process.stderr.write('\\naudit-bound ws://127.0.0.1:' + bound.port + '\\n')
-  }
-})`,
-      // A file where the server's data folder would go, so no pairing record can be written.
-      nowhere = 'package.json'
+    // A file where the server's data folder would go, so no pairing record can be written.
+    const nowhere = 'package.json'
     return new StdioClientTransport({
-      args: ['--import', `data:text/javascript,${encodeURIComponent(announce)}`, 'mcp/server.mjs', host],
+      args: ['--import', './tests/platform/audit-mcp-ready.mjs', 'mcp/server.mjs', host],
       command: globalThis.process.execPath,
       env: {HOME: nowhere, LOCALAPPDATA: nowhere, USERPROFILE: nowhere, XDG_CONFIG_HOME: nowhere},
       stderr: 'pipe'
@@ -420,6 +414,94 @@ await test(
   }
 )
 
+/** @param {Readonly<Pick<Group, 'add' | 'updateMatrixWorld'>>} group - Synthetic figure group. */
+function gpuLashes(group) {
+  // Register the renderer's GPU-pose state, but reject any attempted lazy CPU refresh.
+  const geometry = new BufferGeometry().setFromPoints([
+      new Vector3(),
+      new Vector3(1, 0, 0),
+      new Vector3(0, 1, 0),
+      new Vector3(2, 0, 0)
+    ]),
+    mesh = new Mesh(geometry, new MeshBasicMaterial())
+  geometry.setIndex([0, 1, 2, 0, 1, 3])
+  lightFibers(mesh, {}, 'lash')
+  /** @type {unknown} */
+  const lighting = fiberState(mesh)
+  assert.ok(lighting instanceof Object)
+  Reflect.set(lighting, 'pose', {sync: () => assert.fail('Inspection must not refresh the CPU pose.')})
+  group.add(mesh)
+  group.updateMatrixWorld()
+  return {geometry, lighting}
+}
+
+await test(
+  'static GPU lashes and their neighboring audits are unavailable without refreshing the CPU pose',
+  /** @param {Context} context - Restores globals. */
+  async context => {
+    fake(context, 'document', {querySelector: () => false})
+    const ctx = editor(),
+      {geometry, lighting} = gpuLashes(ctx.stage.figure.group),
+      position = geometry.getAttribute('position'),
+      stale = Array.from(position.array),
+      id = 'figure/2',
+      parts = [{id}, {against: id, id: 'body'}],
+      unavailable = 'GPU-posed facial fibers have no validated current CPU positions.',
+      expected = parts.map((/** @type {Readonly<Request>} */ part) => ({id: part.id, unavailable})),
+      unmeasured = async () => {
+        const result = answer.parse(await audit(ctx, parts))
+        assert.deepEqual(result.components, expected)
+        assert.deepEqual(result.findings, [])
+      },
+      /** @type {(query: Readonly<{id: string, audit?: boolean, against?: string}>) => Promise<unknown>} */
+      inspect = async query => {
+        /** @type {unknown} */
+        const result = await runEditorCommand(ctx, 'control', 'humanoit_inspect_geometry', query)
+        return result
+      }
+    // Fresh GPU geometry starts with zeros; a previous CPU cache can survive later pose edits.
+    position.array.fill(0)
+    const before = JSON.stringify([
+      Reflect.get(ctx, 's'),
+      ctx.undo,
+      ctx.redo,
+      ctx.stage.figure.group.toJSON()
+    ])
+    await unmeasured()
+    await unmeasured()
+    assert.partialDeepStrictEqual(await inspect({id, audit: true}), {rows: [{id, unavailable}]})
+    assert.partialDeepStrictEqual(await inspect({id: 'body', against: id}), {
+      rows: [{id: 'body', unavailable}]
+    })
+    assert.partialDeepStrictEqual(await inspect({id}), {
+      rows: [{id, surface: 'CPU buffer', topology: {degenerate: 2}}]
+    })
+    assert.equal(
+      JSON.stringify([Reflect.get(ctx, 's'), ctx.undo, ctx.redo, ctx.stage.figure.group.toJSON()]),
+      before
+    )
+    position.array.set(stale)
+    const after = JSON.stringify([Reflect.get(ctx, 's'), ctx.undo, ctx.redo, ctx.stage.figure.group.toJSON()])
+    await unmeasured()
+    await unmeasured()
+    assert.partialDeepStrictEqual(await inspect({id}), {
+      rows: [{id, surface: 'CPU buffer', topology: {degenerate: 1}}]
+    })
+    assert.equal(
+      JSON.stringify([Reflect.get(ctx, 's'), ctx.undo, ctx.redo, ctx.stage.figure.group.toJSON()]),
+      after
+    )
+    // A real CPU mesh is still measured; an audit of an old layout must not return a finding.
+    Reflect.set(lighting, 'pose', false)
+    assert.partialDeepStrictEqual(await audit(ctx, [{id}]), {
+      findings: [{code: 'degenerate', component: id, observed: 1}]
+    })
+    assert.partialDeepStrictEqual(await audit(ctx, [{id, expectedLayout: 'old'}]), {
+      components: [{id, unavailable: 'The layout changed. Inspect this ID again.'}],
+      findings: []
+    })
+  }
+)
 await test(
   'a highlighted triangle follows the camera until cleared or expired, and changes nothing',
   /** @param {Context} context - Restores globals and timers. */
@@ -526,6 +608,37 @@ await test(
   }
 )
 
+await test('only a bound loopback address can confirm readiness', () => {
+  const address = '127.0.0.1',
+    port = Math.max(...mcpPorts),
+    server = {
+      address() {
+        return this.bound
+      },
+      bound: {address, port}
+    }
+  assert.equal(bindMessage({server}), `\naudit-bound ws://127.0.0.1:${String(port)}\n`)
+  for (const message of [undefined, null, {}, {server: null}, {server: {address: port}}]) {
+    assert.equal(bindMessage(message), undefined)
+  }
+  for (const bound of [
+    null,
+    'pipe',
+    {address: '::1', port},
+    {address: '0.0.0.0', port},
+    {address, port: 0},
+    {address, port: 0.5},
+    {address, port: 65_536},
+    {address, port: String(port)}
+  ]) {
+    assert.equal(bindMessage({server: {address: () => bound}}), undefined)
+  }
+  const unreadable = () => {
+    throw new Error('Closed listener')
+  }
+  assert.equal(bindMessage({server: {address: unreadable}}), undefined)
+})
+
 await test(
   'the tab waits for its own bridge to bind and consumes the confirmation once',
   /** @param {Context} context - Removes the pipe listener. */
@@ -579,7 +692,11 @@ await test(
         tools: [
           {annotations: {readOnlyHint: true}, name: 'humanoit_audit_character'},
           {annotations: {readOnlyHint: true}, name: 'humanoit_observe_playback'},
-          {annotations: {destructiveHint: false, readOnlyHint: false}, name: 'humanoit_highlight_faces'}
+          {annotations: {destructiveHint: false, readOnlyHint: false}, name: 'humanoit_highlight_faces'},
+          {
+            annotations: {destructiveHint: false, readOnlyHint: true},
+            name: 'humanoit_resolve_layer_components'
+          }
         ]
       })
       assert.match(JSON.stringify(await pair(client, session)), /"connected":true,"warning"/u)
@@ -587,6 +704,18 @@ await test(
         await client.callTool({arguments: {components}, name: 'humanoit_audit_character'}),
         {structuredContent: await audit(ctx, components)}
       )
+      const {geometry} = gpuLashes(ctx.stage.figure.group),
+        posedId = 'figure/2',
+        posed = [{id: posedId}, {against: posedId, id: 'body'}],
+        unavailable = 'GPU-posed facial fibers have no validated current CPU positions.'
+      geometry.getAttribute('position').array.fill(0)
+      const read = await client.callTool({arguments: {components: posed}, name: 'humanoit_audit_character'}),
+        compared = answer.parse(read.structuredContent)
+      assert.deepEqual(compared.components, [
+        {id: posedId, unavailable},
+        {id: 'body', unavailable}
+      ])
+      assert.deepEqual(compared.findings, [])
       assert.match(
         JSON.stringify(await client.callTool({arguments: {components}, name: 'humanoit_observe_playback'})),
         /Playback is not running/u

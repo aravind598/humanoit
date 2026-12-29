@@ -1,6 +1,7 @@
 # Numerical inspection
 
 Start with `humanoit_inspect` in a paired editor. With control enabled and the editor idle, call `humanoit_inspect_geometry` with `{}`. Follow `next` as the next `offset` until null. No capture or project file grant is needed. The tool reads the figure tree, including hidden nodes, without rendering, posing, opening files or changing the camera.
+For a visible worn project mesh with motion stopped, take its ID and version from `humanoit_list_outfit`. Call `humanoit_resolve_layer_components({id, version})` to get its current mesh component IDs (up to 256), even when names and topology match another layer. An empty list with `unavailable` means no safe live association is available; hidden layers may retain stale fitted meshes, so report them as unavailable until they are shown. Do not change visibility merely to identify a layer. Use the returned IDs with `humanoit_inspect_geometry` or `humanoit_audit_character`. The path can be reused by another layer after removal; the layout token only describes mesh topology, not its owner. Re-list and re-resolve after any edit or scene change before using the IDs again. The tool needs control, but neither capture nor project-file access and does not select or edit the layer.
 
 For an explicitly selected local GLB, pipe its bytes into the repository CLI with Node 22.12 or newer. Use only a user-selected file or an authorized project file. The CLI reads stdin only. Keep all reports local.
 
@@ -55,13 +56,17 @@ npx vite scripts/fit --config scripts/fit/part-review.config.ts
 
 Open `http://127.0.0.1:5851/part-review.html` and choose the file. The bytes go only to this local server, which runs the inspector above, so the part `id` and `partId` match the CLI and [the part packet command](../scripts/fit/room.md#convert-one-glb-part). Pick a part in the list or in the view. Drag, or press Shift and an arrow key in the view, to turn. The wheel, a pinch, or the plus and minus keys in the view zoom.
 
-The camera frames the sphere around every part, selected or not, so it fits at any rotation and screen shape. **Explode** spreads the parts apart, so a hidden one can be picked, and **Reset** returns them exactly and reframes them from the current angle. A part can also be picked in the list, which is easier for very small ones. Bounds are the assembled ones, in metres. Default morph weights are not applied, and animation is not played. A file without part IDs can be viewed but not converted. A file with a line, point or unreadable part is refused.
+The camera frames the sphere around every part, selected or not, so it fits at any rotation and screen shape. **Explode** spreads the parts apart, so a hidden one can be picked, and **Reset** returns them exactly and reframes them from the current angle. A part can also be picked in the list, which is easier for very small ones. Bounds are the assembled drawn triangles of each part, in metres; unused positions in a shared accessor do not extend the outline or exploded spacing. Default morph weights are not applied, and animation is not played. A file without part IDs can be viewed but not converted. A file with a line, point or unreadable part is refused.
 
 ### Pick faces for a mask
 
 To split a fused part, select it, turn on **Pick faces** and tap triangles. A second tap removes one. By keyboard, type the numbers in **Face numbers**, separated by spaces or commas. Use plain whole numbers (no fractions, exponents or leading zeroes). They count from zero in the source order. Valid picked faces turn teal. Invalid text must be corrected before picking more faces or saving a mask. A tap on another part changes nothing. **Clear faces** starts again. **Reset** only moves the view.
 
 **Check mask** reads the file again and applies the rules of [the part packet command](../scripts/fit/room.md#split-a-fused-part). It shows how many triangles are on each side and how many vertices they share. Turn the view and look at both sides, then choose **Save mask**. Any change of file, part or faces removes the link, so check again. Convert both sides with the saved file.
+
+Close-up picking follows the visible surface, not the geometry clipped by the camera. If no surface is visible under the pointer, the prior part or face selection stays unchanged.
+
+To review a proposed mask from the part packet command, select its original part and choose **Open proposed mask** (the complete local JSON file, up to 2 MB). The preview checks the original ID and face list against the exact GLB before painting or offering the original file to save. An invalid or stale proposal leaves the current selection and any previous checked mask intact. Editing faces starts a new selection that must be checked again.
 
 ## Measure and compare
 
@@ -265,6 +270,8 @@ The result lists `components` in request order, then `findings` and `omitted`. A
 ```
 
 Each finding also has `positions`, one entry for each number in `faces` and in the same order: `{"face": 0, "vertices": [0, 1, 2], "world": [[x, y, z], [x, y, z], [x, y, z]]}`. `vertices` are the corner vertex numbers of that mesh and `world` their positions in metres, read in the same call as the finding. Both are `null` for a face that could not be read. A finding without faces has an empty list. The neighbor's face numbers in contact `pairs` have no position. Only this live audit and playback observation give positions, not the GLB reports.
+
+An audit is unavailable when the named component or its `against` neighbor is a facial fiber layer posed on the GPU, even while idle. The CPU cache may contain zero positions or a previous pose. This also applies to position-dependent `humanoit_inspect_geometry` audits; a raw geometry read still describes the CPU buffer, not the rendered pose. An unavailable result is not a clean result. No audit refreshes that cache.
 
 A different layout makes only that component unavailable. The call reads one moment and changes nothing. The layout covers the vertex count and index order only, so two meshes with the same layout look alike. An unknown check is not clear. Open seams, contact and sampling have the limits described above.
 

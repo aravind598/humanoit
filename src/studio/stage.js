@@ -113,7 +113,7 @@ export async function createStage(host,body,{panOnDrag=false,safeGraphics=false,
   }
   const light=makeLight(scene),floor=createFloor(renderer,scene,{key:light.key})
   const figure=await createFigure(body),wire=createWire(body,figure.mesh)
-  leanSkin(figure)
+  leanSkin(figure,{renderer,scene,camera:()=>camera})
   figure.surface.material.addEventListener('bodytexture',()=>render())
   const seat=studioSeat(body)
   scene.add(figure.group,wire.lines,seat.group)

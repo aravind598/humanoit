@@ -195,8 +195,8 @@ const corners = Object.values({first: 0, second: 2, third: 1}),
       {edits: {'accessors.2.count': 0, [asIndexed]: 2}, reason: /too_small/u},
       {edits: {'accessors.0.count': 2}, reason: /Incomplete triangle/u},
       {edits: {'accessors.2.count': 2, [asIndexed]: 2}, reason: /Incomplete triangle/u},
-      {edits: {'accessors.0.count': 1e9}, reason: /"maximum": 40000,/u},
-      {edits: {'accessors.2.count': 1e9, [asIndexed]: 2}, reason: /"maximum": 240000,/u},
+      {edits: {'accessors.0.count': 800_001}, reason: /More than 800,000 source vertices/u},
+      {edits: {'accessors.2.count': 900_003, [asIndexed]: 2}, reason: /More than 300,000 source triangles/u},
       {edits: {'accessors.1.count': 2, [uvAttribute]: 1}, reason: /UV count/u},
       {edits: {'accessors.1.componentType': 5123, [uvAttribute]: 1}, reason: /invalid_union/u},
       {edits: {'accessors.1.normalized': true, [uvAttribute]: 1}, reason: /invalid_union/u},
@@ -351,6 +351,38 @@ const corners = Object.values({first: 0, second: 2, third: 1}),
     }).flat()
     assert.throws(() => surfaceIslands(surface(loose)), /too fragmented/u)
   }
+
+  // Asked to join, a surface under the limit joins by edge position too. Otherwise it lists as before.
+  const /** @type {readonly (readonly number[])[]} */
+    quads = ['0132', '4675', '0451', '2376', '0264', '1573'].map(quad => Array.from(quad, Number)),
+    /** @type {(corner: number, at: number) => number[]} */
+    place = (corner, at) => [at + (corner % 2), Math.floor(corner / 2) % 2, Math.floor(corner / 4)],
+    // Two triangles for each quad. A soup repeats every corner, the other shares them inside a quad.
+    /** @type {(soup: boolean, at?: number) => number[]} */
+    cube = (soup, at = 0) =>
+      quads.flatMap(quad =>
+        (soup ? [0, 1, 2, 0, 2, 3] : [0, 1, 2, 3]).flatMap(side => place(Number(quad[side]), at))
+      ),
+    /** @type {(positions: readonly number[], size: number) => {positions: readonly number[], triangles: number[]}} */
+    shared = (positions, size) => ({
+      positions,
+      triangles: Array.from({length: positions.length / 3 / size}, (_value, quad) =>
+        [0, 1, 2, 0, 2, 3].map(side => quad * size + side)
+      ).flat()
+    }),
+    /** @type {(input: Readonly<{positions: readonly number[], triangles: readonly number[]}>) => unknown[]} */
+    both = input => {
+      const {islands} = surfaceIslands({...input, joinEdges: true})
+      return [surfaceIslands(input).islands, islands.map(faces => faces.length)]
+    },
+    each = Array.from({length: 12}, (_value, face) => [face]),
+    pairs = Array.from({length: 6}, (_value, quad) => [quad * 2, quad * 2 + 1])
+  assert.deepEqual(both(surface(cube(true))), [each, [12]])
+  assert.deepEqual(both(shared(cube(false), 4)), [pairs, [12]])
+  assert.deepEqual(both(shared([...cube(false), ...cube(false, 5)], 4))[1], [12, 12])
+  // One shared corner: the far corner of the first is the near corner of the second.
+  const touching = cube(false).map(value => value + 1)
+  assert.deepEqual(both(shared([...cube(false), ...touching], 4))[1], [12, 12])
 }
 
 // Carry one embedded base color texture with native map coordinates, and refuse what would move or lose it.

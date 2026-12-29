@@ -12,7 +12,17 @@ const stamp = 'output/web-build.json'
  * folders such as Renders/ and new ones, so a doubt causes a rebuild. Change this list if the
  * build ever reads from one of these.
  */
-const unused = new Set(['dist', 'docs', 'external', 'node_modules', 'output', 'photo-studio', 'tests', 'tmp'])
+const unused = new Set([
+  'desktop',
+  'dist',
+  'docs',
+  'external',
+  'node_modules',
+  'output',
+  'photo-studio',
+  'tests',
+  'tmp'
+])
 /** Milliseconds, about three times the coarsest file time step seen on Windows. */
 const clockStep = 100
 
