@@ -83,7 +83,7 @@ const absent = z.never().optional(),
   ]),
   coordinates = z.object({count: z.int(), sparse: absent, type: z.literal('VEC2')}).and(coordinateFormat),
   counted = z.object({
-    count: z.int().positive().max(budget.vertices),
+    count: z.int().positive(),
     normalized: z.literal(false).optional(),
     sparse: absent
   }),
@@ -105,7 +105,7 @@ const absent = z.never().optional(),
   index = z.int().nonnegative(),
   indexed = counted.extend({
     componentType: z.literal([codes.byte, codes.short, codes.int]),
-    count: z.int().positive().max(budget.corners),
+    count: z.int().positive(),
     type: z.literal('SCALAR')
   }),
   side = z.int().positive().max(budget.sourcePixels, 'Resize the texture to 4096 px or less per side.'),
@@ -331,6 +331,13 @@ const absent = z.never().optional(),
         roughnessFactor: roughness
       } = pbrMetallicRoughness,
       maps = {emissiveTexture, metallicRoughnessTexture, normalTexture, occlusionTexture}
+    // Plain errors, so the preview shows the reason too.
+    if (count > budget.sourceVertices) {
+      throw new Error('More than 800,000 source vertices. Split or simplify the source first.')
+    }
+    if (drawn > budget.sourceTriangles * lanes.triangle) {
+      throw new Error('More than 300,000 source triangles. Split or simplify the source first.')
+    }
     if (binding && typeof uv !== 'number') {
       throw new Error('A textured part needs TEXCOORD_0.')
     }

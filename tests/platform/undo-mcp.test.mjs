@@ -1,5 +1,6 @@
 import {revokeWork, runSessionCommand} from '../../src/automation/session-work.ts'
-import {credit} from '../../src/automation/undo-credit.ts'
+import {credit, latestCredit, recordFor} from '../../src/automation/undo-credit.ts'
+import {SurfaceAttachmentEdit} from '../../src/automation/surface-attachment-edit.ts'
 
 /** @typedef {Readonly<{s: Record<string, unknown>, origin: unknown}>} Step */
 
@@ -346,7 +347,289 @@ const revokedDuringTravel = async () => {
   await refuses(noRedo, hairTool, redoName)
 }
 
+// The canonical codec and live evaluator are intentionally not wired in this slice.
+// Supply synthetic reviewed values, but use the actual OutfitEdit and MCP history path.
+const bindTool = 'synthetic_surface_bind',
+  unbindTool = 'synthetic_surface_unbind',
+  request = {owner: 'cloth', child: 'badge', version: 'current'},
+  identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+  bindFixture = async () => {
+    Object.assign(editor, {pending: null, loading: false})
+    await edited()
+    undo.length = 0
+    redo.length = 0
+    session.socket = {}
+    recordFor(session.socket)
+    const parent = {id: 'cloth', type: 'projectGarment', regions: {whole: {material: {color: '#112233'}}}},
+      child = {
+        id: 'badge',
+        type: 'projectProp',
+        geometry: {anchor: 'head'},
+        regions: {whole: {material: {color: '#445566'}}}
+      },
+      neighbor = {id: 'spare', type: 'projectProp', regions: {whole: {material: {color: '#778899'}}}},
+      wardrobe = {items: [parent, child, neighbor], selected: 'spare', version: 1},
+      controller = new globalThis.AbortController(),
+      controls = {
+        version: request.version,
+        available: true,
+        parentSource: 'synthetic parent',
+        childSource: 'synthetic child',
+        parentTransform: [...identity],
+        childTransform: [...identity],
+        parentBuffers: /** @type {[object, object]} */ ([{}, {}]),
+        childBuffers: /** @type {[object, object]} */ ([{}, {}]),
+        /** @type {Promise<void>} */
+        wait: Promise.resolve(),
+        owner: request.owner
+      }
+    Object.assign(editor.s, {wardrobe})
+    /** @type {Parameters<SurfaceAttachmentEdit['prepare']>[1]} */
+    const port = {
+      access: () =>
+        session.access === 'control' ? {connection: session.socket, grant: controller.signal} : undefined,
+      version: () => controls.version,
+      observe: (observedParent, observedChild) =>
+        controls.available
+          ? {
+              parent: observedParent,
+              child: observedChild,
+              parentBuffers: controls.parentBuffers,
+              childBuffers: controls.childBuffers,
+              parentSource: controls.parentSource,
+              childSource: controls.childSource,
+              parentTransform: controls.parentTransform,
+              childTransform: controls.childTransform
+            }
+          : undefined,
+      build: async source => {
+        await controls.wait
+        const digest = await globalThis.crypto.subtle.digest(
+          'SHA-256',
+          new globalThis.TextEncoder().encode(source.parentSource)
+        )
+        // Stand-in only; the shared codec will own the actual versioned link structure.
+        return {owner: controls.owner, version: 1, digest: Array.from(new Uint8Array(digest))}
+      }
+    }
+    const transaction = new SurfaceAttachmentEdit(editor),
+      faults = {
+        version: () => Object.assign(controls, {version: 'new'}),
+        origin: () => {
+          editor.origin = {id: 'other'}
+        },
+        state: () => {
+          editor.s = globalThis.structuredClone(editor.s)
+        },
+        connection: () => {
+          session.socket = {}
+        },
+        grant: () => {
+          controller.abort()
+        },
+        parentBuffer: () => {
+          controls.parentBuffers[0] = {}
+        },
+        childBuffer: () => {
+          controls.childBuffers[1] = {}
+        },
+        parentSource: () => Object.assign(controls, {parentSource: 'edited'}),
+        childSource: () => Object.assign(controls, {childSource: 'edited'}),
+        parentTransform: () => {
+          controls.parentTransform[12] = 0.25
+        },
+        childTransform: () => {
+          controls.childTransform[12] = 0.25
+        },
+        unavailable: () => Object.assign(controls, {available: false}),
+        busy: () => {
+          editor.motion.active = true
+        },
+        duplicate: () => {
+          wardrobe.items.push(parent)
+        },
+        replaced: () => {
+          wardrobe.items[0] = globalThis.structuredClone(parent)
+        },
+        pending: () => Object.assign(editor, {pending: editor.checkpoint()}),
+        loading: () => Object.assign(editor, {loading: true}),
+        cancel: () => {
+          transaction.cancel()
+        }
+      }
+    return {parent, child, neighbor, wardrobe, controls, port, transaction, faults}
+  }
+
+/** @param {() => unknown} operation - One attempted attachment operation. */
+const bindingRefusal = async operation => {
+  const before = history(),
+    oldCredit = latestCredit()
+  let message = ''
+  try {
+    await operation()
+  } catch (error) {
+    message = String(error)
+  }
+  verify('the attachment must refuse', message !== '')
+  verify('refusal leaves state and both history lists untouched', history() === before)
+  verify('refusal grants no new credit', latestCredit() === oldCredit)
+}
+
+const attachmentHistory = async () => {
+  const {parent, child, neighbor, wardrobe, port, transaction} = await bindFixture(),
+    before = history()
+  await transaction.prepare(request, port)
+  verify('read-only preparation', before === history() && latestCredit() === undefined)
+  credit(editor, bindTool, () => {
+    transaction.bind()
+  })
+  verify('exactly one native step', undo.length === 1 && latestCredit()?.tool === bindTool)
+  const bound = globalThis.structuredClone(editor.s)
+  const worn = editor.s['wardrobe']
+  verify(
+    'only the child is replaced; selection and neighbors retained',
+    typeof worn === 'object' &&
+      worn !== null &&
+      'items' in worn &&
+      Array.isArray(worn.items) &&
+      worn.items.at(0) === parent &&
+      worn.items.at(2) === neighbor &&
+      worn.items.at(1) !== child &&
+      'selected' in worn &&
+      worn.selected === wardrobe.selected
+  )
+  await bindingRefusal(() => {
+    transaction.bind()
+  })
+  await call('humanoit_undo_edit', {tool: bindTool})
+  verify('Undo restores original wardrobe', text(editor.s['wardrobe']) === text(wardrobe))
+  await call('humanoit_redo_edit', {tool: bindTool})
+  verify('Redo restores exact bound wardrobe', text(editor.s) === text(bound))
+  await bindingRefusal(() => {
+    transaction.unbind(request.child, request.version, port)
+  })
+  const cancelled = new SurfaceAttachmentEdit(editor)
+  cancelled.cancel()
+  await bindingRefusal(() => {
+    cancelled.unbind(request.child, request.version, port)
+  })
+  const pending = editor.checkpoint()
+  Object.assign(editor, {pending})
+  await bindingRefusal(() => {
+    new SurfaceAttachmentEdit(editor).unbind(request.child, request.version, port)
+  })
+  /** @type {unknown} */
+  const held = Reflect.get(editor, 'pending')
+  verify('human pending checkpoint retained', held === pending)
+  Object.assign(editor, {pending: null})
+  credit(editor, unbindTool, () => {
+    new SurfaceAttachmentEdit(editor).unbind(request.child, request.version, port)
+  })
+  verify('explicit unbind restores original joint data only', text(editor.s['wardrobe']) === text(wardrobe))
+  await call('humanoit_undo_edit', {tool: unbindTool})
+  verify('Undo unbind restores exact bound state', text(editor.s) === text(bound))
+  await call('humanoit_redo_edit', {tool: unbindTool})
+  verify('Redo unbind restores original wardrobe', text(editor.s['wardrobe']) === text(wardrobe))
+}
+
+const lateAttachment = async () => {
+  const {port, transaction} = await bindFixture()
+  // Negative control: an integration that awaits inside its mutating tool cannot get history credit.
+  await credit(editor, bindTool, async () => {
+    await transaction.prepare(request, port)
+    transaction.bind()
+  })
+  verify('late mutation remains uncredited', undo.length === 1 && latestCredit() === undefined)
+  await refuses(foreign, bindTool)
+}
+
+/** @typedef {keyof Awaited<ReturnType<typeof bindFixture>>['faults']} AttachmentFault */
+/** @param {AttachmentFault} fault - Mutates a reviewed dependency. */
+const staleAttachment = async fault => {
+  const fixture = await bindFixture()
+  await fixture.transaction.prepare(request, fixture.port)
+  fixture.faults[fault]()
+  await bindingRefusal(() =>
+    credit(editor, bindTool, () => {
+      fixture.transaction.bind()
+    })
+  )
+  await bindingRefusal(() => {
+    fixture.transaction.bind()
+  })
+}
+
+/** @param {AttachmentFault} fault - Mutates while preparing. */
+const delayedAttachment = async fault => {
+  const fixture = await bindFixture()
+  /** @type {() => void} */
+  let release = nothing
+  /** @type {Promise<void>} */
+  const pending = new Promise(resolve => {
+    release = () => {
+      resolve()
+    }
+  })
+  fixture.controls.wait = pending
+  const result = fixture.transaction.prepare(request, fixture.port)
+  fixture.faults[fault]()
+  release()
+  await bindingRefusal(async () => {
+    await result
+  })
+  await bindingRefusal(() => {
+    fixture.transaction.bind()
+  })
+}
+
+const attachmentRefusals = async () => {
+  await staleAttachment('version')
+  await staleAttachment('origin')
+  await staleAttachment('state')
+  await staleAttachment('connection')
+  await staleAttachment('grant')
+  await staleAttachment('parentBuffer')
+  await staleAttachment('childBuffer')
+  await staleAttachment('parentSource')
+  await staleAttachment('childSource')
+  await staleAttachment('parentTransform')
+  await staleAttachment('childTransform')
+  await staleAttachment('unavailable')
+  await staleAttachment('busy')
+  await staleAttachment('pending')
+  await staleAttachment('loading')
+  await staleAttachment('duplicate')
+  await staleAttachment('replaced')
+  await delayedAttachment('version')
+  await delayedAttachment('childSource')
+  await delayedAttachment('grant')
+  await delayedAttachment('cancel')
+  await delayedAttachment('connection')
+  const {transaction, port, controls} = await bindFixture()
+  controls.owner = 'foreign'
+  await bindingRefusal(async () => {
+    await transaction.prepare(request, port)
+  })
+  const rejected = await bindFixture()
+  await rejected.transaction.prepare(request, rejected.port)
+  const original = editor.edit
+  try {
+    editor.edit = () => undefined
+    await bindingRefusal(() => {
+      rejected.transaction.bind()
+    })
+    await bindingRefusal(() => {
+      rejected.transaction.bind()
+    })
+  } finally {
+    editor.edit = original
+  }
+}
+
 const checks = async () => {
+  await attachmentHistory()
+  await lateAttachment()
+  await attachmentRefusals()
   await repeated()
   await redoOwned()
   await redoRefusals()

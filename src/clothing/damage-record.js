@@ -1,10 +1,13 @@
 import {damageHold,damageRegions} from './definitions.js'
+import {checkSurfaceAttachments} from './surface-attachment.ts'
 
 export const MAX_DAMAGE_MARKS=128
 
 // A wardrobe is editable in memory. Choose the minimum file version at
 // each write, including after an undo or when exporting just one garment.
 export function wardrobeVersion(items){
+  // A link needs version 3, which older readers refuse instead of dropping it.
+  if(checkSurfaceAttachments(items)){return 3}
   for(const item of items){
     if(item.damageBake!==undefined||item.damageProfile==='staged')return 2
     for(const {damage,material} of Object.values(item.regions??{})){

@@ -30,6 +30,7 @@ import {gazeChanged} from '../posing/gaze-target.js'
 import {dynamics,isLab} from './dynamics.js'
 import {footLift} from './foot-lift.js'
 import {motionPlayback} from './motion.js'
+import {stopForSetup} from './motion.js'
 import './editor.css'
 import {createStage} from '../studio/stage.js'
 import {cameraTools} from '../studio/view.js'
@@ -318,7 +319,7 @@ const ctx={
     if(newProject||ctx.s?.engine!==state.engine)ctx.inspector.select(null)
     const continuing=ctx.motion.dynamic&&!ctx.motion.clothing&&restore&&state.engine==='epic'&&(!tab||tab==='Body')
     const resume=ctx.motion.dynamic&&!ctx.motion.clothing&&!continuing&&!newProject?ctx.motion.time:null
-    if(!continuing)ctx.motion.stop(false)
+    stopForSetup(ctx,continuing,newProject)
     ctx.clothing.clear()
     ctx.dynamics.clear()
     const changeEngine=ctx.s?.engine!==state.engine||!ctx.stage

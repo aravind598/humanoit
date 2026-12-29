@@ -2,6 +2,7 @@ import {performanceSettings} from '../head/performance.js'
 import {writeDNA} from '../epic/package-writer.js'
 import {loadRoutine} from '../motion/routines.js'
 import {getAsset,saveAsset,normalizeProject} from '../app/storage.js'
+import {readSnapshot} from '../app/packed-state.ts'
 import {checkRig,neutralState,detachRig,modes,rigSignature} from './schema.js'
 import {fittedShapes,loadRigShapes,transientShapes,mappedPoses} from './morphs.js'
 import {buildPoseGrid} from './pose-review.js'
@@ -47,7 +48,7 @@ export async function buildRig(ctx,mode){
     s.rig={version,mode,signature:await rigSignature({...s,rig:{version,mode}}),
       options:{multi:!!ctx.rigMulti,reel:false,clip:null}}
     // The same validation path used on reopen catches nonportable recipes.
-    await checkRig(normalizeProject(s,ctx.library),getAsset)
+    await checkRig(readSnapshot(normalizeProject,s,ctx),getAsset)
   }finally{ctx.draw();ctx.repaint()}
   await ctx.replace(s,{fit:false,keep:true,id:ctx.saveId,tab:'Pose',sub:'Rigging'})
   ctx.notify('Rig ready · '+(mode==='shapes'?'1,185 joints and 51 expressions':'1,185 joints'))

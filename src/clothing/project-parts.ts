@@ -1,7 +1,11 @@
+import regionBindingProblem from './region-binding.ts'
 import {checkWardrobeSize, wardrobeBudget} from './wardrobe-size.js'
 import {meshComparison, sameComparison} from './mesh-snapshot.js'
-import {normalizeWardrobe, selectedGarment, setBaseCoverage} from './wardrobe.js'
+import {normalizeWardrobe, packWardrobe, selectedGarment, setBaseCoverage} from './wardrobe.js'
+import {decodeGarmentImage, mapHeaderProblem, mapSizeProblem} from './garment-image.ts'
 import {checkRigidObject} from './project-geometry.js'
+import {hasSurfaceAttachment, requireUnlinked} from './surface-attachment.ts'
+import {materialFields} from './shader-settings.js'
 
 // The wardrobe reader owns the packet format. These fields are used only after native validation.
 interface Layer {
@@ -74,6 +78,15 @@ const projectMesh = (item: View<Layer> | undefined): item is View<ProjectMesh> =
   return Boolean(item.geometry) && (item.type === 'projectProp' || item.type === 'projectGarment')
 }
 
+const embeddedMap = (map: string): readonly [header: string, binary: string] => {
+  const [header = '', payload = ''] = map.split(',')
+  try {
+    return [header, globalThis.atob(payload)]
+  } catch {
+    throw new PartReplacementError('Invalid garment image format.')
+  }
+}
+
 const packetMesh = (data: unknown): ProjectMesh => {
   const wardrobe: Wardrobe | undefined = normalizeWardrobe(data)
   if (!wardrobe) {
@@ -83,7 +96,50 @@ const packetMesh = (data: unknown): ProjectMesh => {
   if (wardrobe.items.length !== 1 || !projectMesh(item)) {
     throw new PartReplacementError('Choose a saved garment containing one project mesh.')
   }
+  const problem = regionBindingProblem(data, item.regions)
+  if (problem !== undefined) {
+    throw new PartReplacementError(problem)
+  }
+  // Check the deduplicated, active maps only. Opening an old project still uses the native reader.
+  const maps: readonly string[] = packWardrobe(wardrobe)?.maps ?? []
+  for (const map of maps) {
+    const [, binary] = embeddedMap(map)
+    const mapProblem = mapHeaderProblem(binary, 'replacement', 0)
+    if (mapProblem !== undefined) {
+      throw new PartReplacementError(mapProblem)
+    }
+  }
   return item
+}
+
+// Normalization may replace a malformed texture with an empty default. As in the MCP importer,
+// compare the authored values against the active shader. Unused fields are not active maps.
+const droppedTexture = (source: unknown, normalized: unknown): boolean => {
+  if (!record(source) || !record(source.material) || !record(normalized) || !record(normalized.material)) {
+    return false
+  }
+  const original = source.material
+  const {material} = normalized
+  const fields: readonly unknown[] = materialFields(material.shader, material.knitVersion) ?? []
+  return fields.some(field => {
+    if (!record(field) || field.type !== 'texture' || typeof field.key !== 'string') {
+      return false
+    }
+    const value = original[field.key]
+    return value !== undefined && value !== null && value !== '' && material[field.key] === ''
+  })
+}
+
+const checkDeclaredMaps = (data: unknown, regions: View<Layer['regions']>): void => {
+  const layer: unknown = record(data) && Array.isArray(data.items) ? data.items[0] : undefined
+  if (!record(layer) || !record(layer.regions)) {
+    return
+  }
+  for (const [name, normalized] of Object.entries(regions)) {
+    if (droppedTexture(layer.regions[name], normalized)) {
+      throw new PartReplacementError('Use embedded PNG, JPEG or WebP maps. Check the texture and retry.')
+    }
+  }
 }
 
 const readMesh = async (file: Packet): Promise<ProjectMesh> => {
@@ -92,7 +148,10 @@ const readMesh = async (file: Packet): Promise<ProjectMesh> => {
   }
   const text = await file.text()
   try {
-    return packetMesh(JSON.parse(text))
+    const data: unknown = JSON.parse(text)
+    const item = packetMesh(data)
+    checkDeclaredMaps(data, item.regions)
+    return item
   } catch (error) {
     // Native geometry errors explain the invalid field. A JSON parser may echo private file contents.
     if (error instanceof SyntaxError) {
@@ -116,6 +175,16 @@ const rigidChecked = <Item extends View<ProjectMesh>>(item: Item): Item => {
   return item
 }
 
+const requireReplaceable = (wardrobe: unknown, id: string): void => {
+  try {
+    requireUnlinked(wardrobe, id)
+  } catch (error) {
+    throw new PartReplacementError('Unbind the surface attachment before replacing this mesh.', {
+      cause: error
+    })
+  }
+}
+
 /**
  * The slot swap rules, shared by the native chooser and the MCP upload.
  * @param {unknown} target - Worn layer. It is not changed.
@@ -125,6 +194,9 @@ const rigidChecked = <Item extends View<ProjectMesh>>(item: Item): Item => {
 const replacementLayer = (target: unknown, incoming: unknown): Layer => {
   if (!isMesh(target) || !isMesh(incoming)) {
     throw new PartReplacementError('Choose a worn project mesh and one saved project mesh.')
+  }
+  if (hasSurfaceAttachment(target) || hasSurfaceAttachment(incoming)) {
+    throw new PartReplacementError('Unbind the surface attachment before replacing this mesh.')
   }
   rigidChecked(incoming)
   if (incoming.type !== target.type || incoming.geometry.anchor !== target.geometry.anchor) {
@@ -140,8 +212,29 @@ const replacementLayer = (target: unknown, incoming: unknown): Layer => {
   return rigidChecked(incoming)
 }
 
-const replacementFor = async (target: View<ProjectMesh>, file: Packet): Promise<Layer> =>
-  replacementLayer(target, await readMesh(file))
+const replacementFor = async (target: View<ProjectMesh>, file: Packet): Promise<Layer> => {
+  const next = replacementLayer(target, await readMesh(file))
+  // Node tools read the same packets without a DOM. The browser owns these temporary bitmaps.
+  if (typeof globalThis.createImageBitmap !== 'function' && !('document' in globalThis)) {
+    return next
+  }
+  // readMesh checked the headers. Decode one distinct map at a time on the detached layer.
+  // startReplacement rechecks the selected slot after this last await.
+  const maps: readonly string[] = packWardrobe({items: [next]})?.maps ?? []
+  await maps.reduce(async (previous: Readonly<Promise<void>>, map: string) => {
+    await previous
+    const [header, binary] = embeddedMap(map)
+    const result = await decodeGarmentImage(binary, header)
+    if (typeof result === 'string') {
+      throw new PartReplacementError(result)
+    }
+    const problem = mapSizeProblem(result.width, result.height, 'replacement', 0)
+    if (problem !== undefined) {
+      throw new PartReplacementError(problem)
+    }
+  }, Promise.resolve())
+  return next
+}
 
 const selection = (wardrobe: View<Wardrobe>): View<Layer> | undefined => {
   const selected: unknown = selectedGarment(wardrobe)
@@ -160,10 +253,14 @@ const startReplacement = (wardrobe: View<Wardrobe>): PrepareReplacement => {
   if (!projectMesh(target) || wardrobe.selected !== target.id) {
     throw new PartReplacementError('Select a worn project mesh first.')
   }
+  requireReplaceable(wardrobe, target.id)
   const slot = {wardrobe: {items: [target]}}
   const before = meshComparison(slot)
   return async (file, commit) => {
+    requireReplaceable(wardrobe, target.id)
     const next = await replacementFor(target, file)
+    // A link can appear during the file read or the image decode. Only synchronous code follows.
+    requireReplaceable(wardrobe, target.id)
     if (
       wardrobe.selected !== target.id ||
       selectedGarment(wardrobe) !== target ||
@@ -275,4 +372,4 @@ const importAction = (ctx: unknown, readFile: Picker): Action | false => {
 }
 
 export type {Wardrobe}
-export {PartReplacementError, importAction, readMesh, replacementLayer, startReplacement}
+export {PartReplacementError, importAction, readMesh, replacementLayer, requireReplaceable, startReplacement}
