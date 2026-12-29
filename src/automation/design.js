@@ -11,6 +11,7 @@ import {fitShape} from '../hair-studio/fit-shape.js'
 import {commitShape} from '../hair-studio/shape-stroke.js'
 import {inspectLocks} from '../hair-studio/design/inspect.js'
 
+/** @type {WeakMap<object, Readonly<{token: string, design?: object, s: object, body: object, key: string}>>} */
 const drafts=new WeakMap()
 function snapshot(ctx){
   const {look,attachments}=ctx.s
@@ -29,15 +30,60 @@ function verify(ctx,token,guard){
   if(ctx.motion?.active||ctx.motion?.dynamic)throw new CommandError('Pause playback before fitting hair.')
   return record
 }
+/**
+ * A fresh fit revision is only useful for an already applied, settled named strand design.
+ * Read internal state without changing the active style or weakening the fit token guard.
+ * @param {unknown} ctx - Active editor.
+ * @returns {Readonly<{groom: unknown, asset: unknown, assetId: unknown}>} Current strand metadata.
+ */
+function requireNamedStrand(ctx) {
+  /** @type {(value: unknown, key: string) => unknown} */
+  const field = (value, key) => typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined
+  const look = field(field(ctx, 's'), 'look'),
+    groom = field(look, 'groom'),
+    groups = field(groom, 'lockGroups'),
+    studio = field(field(field(ctx, 'stage'), 'figure'), 'studio'),
+    motion = field(ctx, 'motion'),
+    hasStyled = Boolean(field(studio, 'styled')),
+    hasSource = Boolean(field(field(studio, 'base'), 'src'))
+  if (field(look, 'hair') !== 'studio' || field(groom, 'strandOnly') !== true || !Array.isArray(groups) || groups.length === 0 ||
+      field(field(studio, 'root'), 'visible') !== true || !hasStyled || !hasSource ||
+      Boolean(field(motion, 'active')) || Boolean(field(motion, 'dynamic'))) {
+    throw new CommandError('Pause playback and show an applied strand design with named locks.')
+  }
+  return {groom, asset: field(studio, 'asset'), assetId: field(studio, 'assetId')}
+}
+
+/**
+ * A resume changes only the in-memory revision; apply the same read preconditions and fit terms.
+ * @param {unknown} ctx - Active editor.
+ * @param {unknown} guard - Current command cancellation and permission guard.
+ */
+function requireResumable(ctx, guard) {
+  if (typeof guard !== 'function') {
+    throw new TypeError('Missing editor command guard.')
+  }
+  Reflect.apply(guard, undefined, [])
+  const {groom, asset, assetId} = requireNamedStrand(ctx)
+  // A proposal and a fit revision share one slot. Only a current proposal needs protecting.
+  if (typeof ctx !== 'object' || ctx === null || !('s' in ctx) || !('body' in ctx)) {
+    throw new TypeError('Missing editor state.')
+  }
+  const pending = drafts.get(ctx)
+  if (pending?.design !== undefined && pending.s === ctx.s && pending.body === ctx.body && pending.key === snapshot(ctx)) {
+    throw new CommandError('Resolve the pending hair proposal before resuming a fit.')
+  }
+  if (preference('hideResearchHair') === true && researchHair(groom, asset, assetId)) {
+    throw new CommandError('Research-only hair is hidden. Use a parametric design or a cleared library style.')
+  }
+}
 export function cleanup(ctx){drafts.delete(ctx)}
 export async function run(ctx,name,args,{guard}){
   if(ctx.s.engine!=='epic')throw new CommandError('Use a MetaHuman character for Hair Studio.')
   if(name==='humanoit_measure_hair_guides'){
     const studio=ctx.stage.figure.studio
     const {look}=ctx.s
-    if(look.hair!=='studio'||!look.groom?.strandOnly||!look.groom.lockGroups?.length||
-        !studio?.root.visible||!studio.styled||!studio.base?.src||ctx.motion?.active||ctx.motion?.dynamic)
-      throw new CommandError('Pause playback and show an applied strand design with named locks.')
+    requireNamedStrand(ctx)
     const groups=look.groom.lockGroups.filter(g=>!args.groups||args.groups.includes(g.name))
     if(args.groups&&args.groups.length!==groups.length)throw new CommandError('Use unique, exact group names.')
     return {locks:inspectLocks(studio,groups)}
@@ -54,7 +100,9 @@ export async function run(ctx,name,args,{guard}){
     return {proposal:remember(ctx,args.design),groups:plan.recipe.locks.map(l=>l.name),
       front:plan.front,profile:plan.profile,curls:plan.curls,warnings:plan.warnings,researchOnly:false}
   }
-  if(name==='humanoit_apply_hair_design'){
+  if (name === 'humanoit_resume_hair_fit') {
+    requireResumable(ctx, guard)
+  } else if(name==='humanoit_apply_hair_design'){
     const {design}=verify(ctx,args.proposal,guard)
     if(!design)throw new CommandError('Create a new proposal before replacing the hairstyle.')
     const {data,groom,color,name:title}=authorHair(designHair(design).recipe)
