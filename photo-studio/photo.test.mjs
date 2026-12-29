@@ -864,7 +864,8 @@ await test('the portrait look swaps lamps and lens, stands in for the tracer and
   camera.position.set(0, 1.1, 0.1)
   look.lens(target)
   assert.deepEqual(pending(), [true, true, true])
-  assert.ok(lamp.shadow.camera.right < 0.2)
+  // So does the key, or long hair's shadow area ends in a straight edge across the brow.
+  assert.equal(lamp.shadow.camera.right, 0.2)
   const freedRear = []
   for (const {shadow} of rear) {
     assert.equal(shadow.camera.right, 0.2)
@@ -1334,4 +1335,82 @@ await test('only short hair cards get the hair material and cast, and all of it 
   look.off()
   assert.ok(short.mesh.material === short.material && long.mesh.material === long.material)
   assert.deepEqual([short.mesh.castShadow, short.material.anisotropy, freed.mock.callCount()], [false, 1, 1])
+})
+
+/** @returns {Readonly<{mesh: Mesh, material: MeshPhysicalMaterial, scene: Scene, look: PortraitLook}>} */
+function longScene(/** @type {Readonly<{after: (undo: () => unknown) => void}>} */ t) {
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {createElementNS: () => ({style: {}})}
+  })
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'))
+  const {mesh, material} = hairCards([0.3, 0.4, 0.3])
+  const scene = new Scene().add(mesh, ...eyePair())
+  addClassicLamps(scene)
+  const record = recorder(/** @type {string[]} */ ([]))
+  const look = new PortraitLook(new WebGPURenderer(), scene, new PerspectiveCamera(31), {
+    present: record('present'),
+    renderSample: record('sample'),
+    resize: record('resize')
+  })
+  return {mesh, material, scene, look}
+}
+
+await test('long hair is drawn in three steps and comes off exactly', t => {
+  const {mesh, material, look} = longScene(t)
+  const attributes = Object.keys(mesh.geometry.attributes)
+  for (const tangents of [false, true]) {
+    if (tangents) {
+      mesh.geometry.computeTangents()
+      attributes.push('tangent')
+    }
+    look.on()
+    const steps = [...mesh.children, mesh]
+    const worn = []
+    for (const step of steps) {
+      assert.ok(step instanceof Mesh && step.geometry === mesh.geometry)
+      assert.ok(
+        step.material instanceof MeshBasicNodeMaterial || step.material instanceof MeshPhysicalNodeMaterial
+      )
+      // Transparent keeps all three out of the occlusion pass.
+      assert.ok(step.material.transparent)
+      worn.push(step.material)
+    }
+    // Depth only, then solid, then the soft rest; only the depth step casts.
+    const flags = []
+    for (const {renderOrder, castShadow, receiveShadow} of steps) {
+      flags.push([renderOrder, castShadow, receiveShadow])
+    }
+    assert.deepEqual(flags, [
+      [-1, true, false],
+      [-0.5, false, true],
+      [0, false, true]
+    ])
+    assert.deepEqual([worn[0]?.colorWrite, worn[0]?.depthWrite, worn[1]?.depthWrite], [false, true, false])
+    const freed = []
+    for (const one of worn) {
+      freed.push(t.mock.method(one, 'dispose'))
+    }
+    look.off()
+    assert.ok(mesh.material === material && mesh.children.length === 0)
+    assert.deepEqual([mesh.castShadow, mesh.receiveShadow, mesh.renderOrder], [false, false, 0])
+    assert.deepEqual(Object.keys(mesh.geometry.attributes), attributes)
+    for (const spy of freed) {
+      assert.equal(spy.mock.callCount(), 1)
+    }
+  }
+})
+
+await test('a failure after the long hair is dressed leaves nothing on', t => {
+  const {mesh, material, scene, look} = longScene(t)
+  const broken = new Mesh(new BoxGeometry(), new MeshPhysicalMaterial({anisotropy: 1}))
+  scene.add(broken)
+  t.mock.method(broken.material, 'clone', () => {
+    throw new Error('no memory')
+  })
+  assert.throws(() => {
+    look.on()
+  }, /no memory/u)
+  look.off()
+  assert.ok(mesh.material === material && mesh.children.length === 0 && !look.active)
 })
