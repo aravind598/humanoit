@@ -15,6 +15,7 @@ import {tmpdir} from 'node:os'
 import path from 'node:path'
 import {test} from 'node:test'
 import {inspect, inspectTool} from '../../mcp/parts-addon/inspect.ts'
+import {PartRelay} from '../../mcp/parts-addon/relay.ts'
 import {openWorkFolder, readGlb, writeGlb} from '../../mcp/parts-addon/work-folder.ts'
 import {budget} from '../../scripts/fit/part-budget.ts'
 import {writeGlb as fixtureGlb} from '../../src/rig/sparse.js'
@@ -186,6 +187,152 @@ await test('read-only part inspection returns bounded source-bound metadata, not
     assert.deepEqual(new Uint8Array(await readFile(path.join(root, 'part.glb'))), first)
     assert.deepEqual(new Uint8Array(await readFile(path.join(root, 'changed.glb'))), changed)
   } finally {
+    await rm(root, {recursive: true, force: false})
+  }
+})
+
+await test('relay retires native cancellations and never re-enables stale catalog responses', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'humanoit-addon-routing-'))
+  /** @type {unknown[]} */
+  const sent = []
+  /** @type {unknown[]} */
+  const replies = []
+  let closes = 0
+  /** @type {(record:(message:unknown)=>void)=>{send:(message:unknown)=>Promise<void>,close:()=>Promise<void>}} */
+  const port = record => ({
+    send: async message => {
+      await Promise.resolve()
+      record(message)
+    },
+    close: async () => {
+      await Promise.resolve()
+      closes += 1
+    }
+  })
+  const relay = new PartRelay(
+    await openWorkFolder(root),
+    port(message => {
+      sent.push(message)
+    }),
+    port(message => {
+      replies.push(message)
+    })
+  )
+  /** @type {(id:string,method:string,params?:Readonly<Record<string,unknown>>)=>Promise<void>} */
+  const request = async (id, method, params) => {
+    await relay.clientMessage({jsonrpc: '2.0', id, method, params})
+  }
+  /** @type {(id:string,tools:readonly unknown[],nextCursor?:string)=>Promise<void>} */
+  const listing = async (id, tools, nextCursor) => {
+    await relay.childMessage({jsonrpc: '2.0', id, result: {tools, nextCursor}})
+  }
+  /** @type {(id:string)=>Promise<void>} */
+  const cancel = async id => {
+    await relay.clientMessage({jsonrpc: '2.0', method: 'notifications/cancelled', params: {requestId: id}})
+  }
+  /** @type {(id:string)=>Promise<void>} */
+  const callLocal = async id => {
+    await request(id, 'tools/call', {name: inspectTool.name, arguments: {file: 'missing.glb'}})
+  }
+  /** @type {(id:string)=>Promise<void>} */
+  const response = async id => {
+    await relay.childMessage({jsonrpc: '2.0', id, result: {}})
+  }
+  try {
+    await request('initial', 'tools/list')
+    await listing('initial', [])
+    assert.deepEqual(replies.at(-1), {
+      jsonrpc: '2.0',
+      id: 'initial',
+      result: {tools: [inspectTool], nextCursor: undefined}
+    })
+    const pending = callLocal('local')
+    await cancel('local')
+    await pending
+    assert.equal(replies.length, 1)
+    assert.equal(sent.length, 1)
+    await request('old', 'tools/list')
+    const changed = {jsonrpc: '2.0', method: 'notifications/tools/list_changed'}
+    await relay.childMessage(changed)
+    assert.deepEqual(replies.at(-1), changed)
+    await request('new', 'tools/list')
+    await listing('new', [inspectTool])
+    await listing('old', [])
+    assert.deepEqual(replies.at(-1), {jsonrpc: '2.0', id: 'old', result: {tools: [], nextCursor: undefined}})
+    await callLocal('native-collision')
+    assert.deepEqual(sent.at(-1), {
+      jsonrpc: '2.0',
+      id: 'native-collision',
+      method: 'tools/call',
+      params: {name: inspectTool.name, arguments: {file: 'missing.glb'}}
+    })
+    await response('native-collision')
+    await request('page1', 'tools/list')
+    await listing('page1', [], 'next')
+    assert.deepEqual(replies.at(-1), {jsonrpc: '2.0', id: 'page1', result: {tools: [], nextCursor: 'next'}})
+    await request('page2', 'tools/list', {cursor: 'next'})
+    await listing('page2', [])
+    await callLocal('native-page')
+    assert.deepEqual(sent.at(-1), {
+      jsonrpc: '2.0',
+      id: 'native-page',
+      method: 'tools/call',
+      params: {name: inspectTool.name, arguments: {file: 'missing.glb'}}
+    })
+    await response('native-page')
+    await request('cancel-list', 'tools/list')
+    await cancel('cancel-list')
+    const before = replies.length
+    await listing('cancel-list', [])
+    assert.equal(replies.length, before)
+    await request('progress-request', 'ping', {_meta: {progressToken: 'token'}})
+    const progress = {
+      jsonrpc: '2.0',
+      method: 'notifications/progress',
+      params: {progressToken: 'token', progress: 1}
+    }
+    await relay.childMessage(progress)
+    assert.deepEqual(replies.at(-1), progress)
+    await cancel('progress-request')
+    const afterProgress = replies.length
+    await relay.childMessage(progress)
+    await response('progress-request')
+    await response('progress-request')
+    assert.equal(replies.length, afterProgress)
+    await assert.rejects(request('progress-request', 'ping'))
+    await assert.rejects(request('reused-token', 'ping', {_meta: {progressToken: 'token'}}))
+    await request('completed-token', 'ping', {_meta: {progressToken: 'good'}})
+    await response('completed-token')
+    await request('valid-token-reuse', 'ping', {_meta: {progressToken: 'good'}})
+    await response('valid-token-reuse')
+    // SDK cancellations can produce no native response; active IDs must not accumulate.
+    /** @type {(index:number)=>Promise<void>} */
+    const cancelMany = async index => {
+      if (index === 80) {
+        return
+      }
+      await request(`cancel-${index}`, 'ping')
+      await cancel(`cancel-${index}`)
+      await cancelMany(index + 1)
+    }
+    await cancelMany(0)
+    await request('after-cancels', 'ping')
+    await response('after-cancels')
+    assert.deepEqual(replies.at(-1), {jsonrpc: '2.0', id: 'after-cancels', result: {}})
+    await assert.rejects(request('cancel-0', 'ping'))
+    await assert.rejects(request('x'.repeat(257), 'ping'))
+    await assert.rejects(response('unsolicited'))
+    await assert.rejects(relay.clientMessage({jsonrpc: '2.0', id: null, method: 'ping'}))
+    await Promise.all(
+      Array.from({length: 64}, async (_, index) => {
+        await request(`active-${index}`, 'ping')
+      })
+    )
+    await assert.rejects(request('too-many-active', 'ping'))
+  } finally {
+    await relay.close()
+    await relay.close()
+    assert.equal(closes, 2)
     await rm(root, {recursive: true, force: false})
   }
 })
