@@ -31,6 +31,7 @@
     "services/character-maps/preview.mjs",
     "tests/fixtures/necklace.mjs",
     "mcp/server.mjs",
+    "mcp/parts-addon/work-folder.ts",
     "scripts/package-audit.mjs",
     "photo-studio/photo.test.mjs"
   ]
