@@ -1,5 +1,6 @@
 import {addGarment, createWardrobe} from '../../src/clothing/wardrobe.js'
 import {checkWardrobeSize} from '../../src/clothing/wardrobe-size.js'
+import {nearestSamples} from '../../src/state/normal-fit.js'
 import {topology} from '../../src/math/mesh.js'
 import {z} from 'zod'
 
@@ -123,16 +124,49 @@ const digits = 3,
   },
   rimOf = (edges: readonly Edge[]): readonly Edge[] => edges.filter(edge => total(edge) === 1),
   pointsOf = (rim: readonly Edge[]): readonly string[] => [...new Set(rim.flatMap(({ends}) => ends))],
-  // ponytail: compares every pair of open points. Add a grid if cuts reach tens of thousands of points.
-  nearest = ([x, y, depth]: Point, others: readonly Point[]): Readonly<{distance: number; other?: Point}> => {
+  // Reject points outside a cube of half-width limit (mm) before computing the Euclidean distance.
+  // Callers compare that distance to the tolerance. Scanning in input order keeps the first tie.
+  nearest = (
+    [x, y, depth]: Point,
+    others: readonly Point[],
+    limit = tolerance
+  ): Readonly<{distance: number; other?: Point}> => {
     let best: Readonly<{distance: number; other?: Point}> = {distance: Infinity}
     for (const other of others) {
-      const distance = Math.hypot(other[0] - x, other[1] - y, other[2] - depth)
-      if (distance < best.distance) {
-        best = {distance, other}
+      const dx = other[0] - x
+      if (Math.abs(dx) <= limit && Math.abs(other[1] - y) <= limit && Math.abs(other[2] - depth) <= limit) {
+        const distance = Math.hypot(dx, other[1] - y, other[2] - depth)
+        if (distance < best.distance) {
+          best = {distance, other}
+        }
       }
     }
     return best
+  },
+  // Directed gap in mm. Visit each unmatched vertex once on this side of the cut.
+  largestGap = (edges: readonly Edge[], opposite: readonly Point[]): number => {
+    if (edges.length === 0) {
+      return 0
+    }
+    // Welding can expose a cut on a side that had no open edges to measure against.
+    if (opposite.length === 0) {
+      return Infinity
+    }
+    // The native point index gives an upper bound, including points beyond the snap tolerance.
+    // Only a possible new maximum needs a full check in the same units and precision as snapping.
+    const lookup = nearestSamples(opposite.flat())
+    let largest = 0
+    for (const end of pointsOf(edges)) {
+      const point = place(end),
+        matches: readonly unknown[] = lookup(point, 0, 1),
+        [index] = matches,
+        other = typeof index === 'number' ? opposite[index] : undefined,
+        bound = other ? Math.hypot(other[0] - point[0], other[1] - point[1], other[2] - point[2]) : Infinity
+      if (bound > largest) {
+        largest = Math.max(largest, nearest(point, opposite, bound).distance)
+      }
+    }
+    return largest
   },
   // Every point stays within the tolerance of the one it counts as, so a chain of close points cannot close a hole.
   weld = (points: readonly string[]): Same => {
@@ -294,6 +328,10 @@ const digits = 3,
       validateVertexLinks(piece)
     }
   },
+  sameFrame = (first: Mesh, second: Mesh): boolean =>
+    first.type === second.type &&
+    first.geometry.anchor === second.geometry.anchor &&
+    JSON.stringify(first.regions.whole.fit) === JSON.stringify(second.regions.whole.fit),
   /**
    * Put a rebuilt part back beside its remainder in one native packet. Nothing is filled or stretched.
    * @param {Packets} packets - Joint or garment, remainder, rebuilt part, and the whole surface when it
@@ -305,6 +343,13 @@ const digits = 3,
     {joint, part: added, rest: kept, whole}: Packets,
     label: string
   ): Readonly<{bytes: Uint8Array; openEdges: number; splitIdentity: SplitIdentity}> => {
+    if (!sameFrame(kept, added)) {
+      throw new Error('Join two packets with the same mesh type, joint and rigid fit.')
+    }
+    // The whole surface can excuse open edges or supply snap points only in the same fitted frame.
+    if (whole !== undefined && !sameFrame(kept, whole)) {
+      throw new Error('The third packet must have the same mesh type, joint and rigid fit as the remainder.')
+    }
     const addedPieces = piecesOf(added.geometry),
       keptPieces = piecesOf(kept.geometry),
       splitIdentity = checkSplitIdentity(keptPieces, addedPieces),
@@ -318,13 +363,6 @@ const digits = 3,
       // The remainder comes first, so a cut point snaps to it.
       targets = [...restPoints, ...pointsOf(own).map(point => place(point))],
       snapped = new Map<string, Point>()
-    if (
-      kept.type !== added.type ||
-      kept.geometry.anchor !== added.geometry.anchor ||
-      JSON.stringify(kept.regions.whole.fit) !== JSON.stringify(added.regions.whole.fit)
-    ) {
-      throw new Error('Join two packets with the same mesh type, joint and rigid fit.')
-    }
     if (joint !== (kept.type === 'projectGarment' ? 'garment' : kept.geometry.anchor)) {
       throw new Error("The joint or garment argument does not match the packets. Give the remainder's own.")
     }
@@ -356,12 +394,10 @@ const digits = 3,
     }
     if (unmatched.length > 0) {
       const partPoints = pointsOf(rimOf(edgesOf(moved))).map(point => place(point)),
-        remaining = unmatched.filter(({key}) => rimKeys.has(key)).length,
-        largest = unmatched
-          .flatMap(({ends, key}) =>
-            ends.map(end => nearest(place(end), rimKeys.has(key) ? partPoints : restPoints).distance)
-          )
-          .reduce((most, distance) => Math.max(most, distance), 0),
+        restEdges = unmatched.filter(({key}) => rimKeys.has(key)),
+        partEdges = unmatched.filter(({key}) => !rimKeys.has(key)),
+        remaining = restEdges.length,
+        largest = Math.max(largestGap(restEdges, partPoints), largestGap(partEdges, restPoints)),
         // A closed part has no open point to measure to.
         gap =
           partPoints.length === 0

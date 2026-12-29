@@ -58,5 +58,13 @@ const timingLine = ({steps, skinLink}: Times): string => {
 const freeSlot = (open: Readonly<{has: (slot: number) => boolean}>, slot = 1): number =>
   open.has(slot) ? freeSlot(open, slot + 1) : slot
 
-export {freeSlot, mayUse, moveTarget, popupTarget, timingLine}
+/** The storage a copy uses: null is the default profile, and a name without `persist:` stays in memory. */
+const partitionFor = (copy: number, memory: boolean, at: number): string | null => {
+  if (memory) {
+    return `memory-${String(at)}-${String(copy)}`
+  }
+  return copy === 1 ? null : `persist:copy-${String(copy)}`
+}
+
+export {freeSlot, mayUse, moveTarget, partitionFor, popupTarget, timingLine}
 export type {Times}

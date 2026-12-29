@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {Box3,Quaternion,Vector3} from 'three'
+import {Box3,BufferAttribute,BufferGeometry,Matrix4,Mesh,Quaternion,Vector3} from 'three'
 import {addGarmentPreset,garmentPresets} from '../../src/clothing/atelier.js'
 import {cutPanels,refitStretch} from '../../src/clothing/stretch-fit.js'
 import {poseProjectGeometry} from '../../src/clothing/project-geometry.js'
@@ -180,6 +180,17 @@ test('a project garment binds independently to two moving surfaces after reopeni
   assert.equal(underLayer({},[item]).meshTop,true)
   const layer=createTailored(body,item,{identity:()=>frame})
   layer.update(frame,item,0)
+  // Sample the actual solved mesh. Reopening or disposal must not revive a previous face reader.
+  /** @type {unknown} */
+  const owner = item
+  /** @type {(value: unknown) => value is {readonly id: string}} */
+  const identified = value =>
+    typeof value === 'object' && value !== null && 'id' in value && typeof value.id === 'string'
+  assert.ok(identified(owner))
+  const site = {owner: owner.id, version: 'worn', part: 0, triangle: 0, region: 'fabric', sites: [0, 1, 2]}
+  const resolve = () => ({version: 'worn', items: [owner]})
+  const review = layer.reviewFace(site, resolve)
+  assert.ok(review.kind === 'reviewed')
   approx(layer.positions[0],.125)
   approx(layer.positions[3],-.125)
   for(const delta of [.1,-.03,0]){
@@ -198,8 +209,23 @@ test('a project garment binds independently to two moving surfaces after reopeni
   fresh.update(translated,item,0)
   approx(layer.positions[2],.2)
   assert.deepEqual(fresh.positions,layer.positions)
+  const moved = review.sample()
+  assert.ok(moved.kind === 'ready')
+  approx(new Vector3(0.125, 0.07, 0).applyMatrix4(moved.transform).z, 0.2)
+  const broken = createTailored(body, item, {identity: () => frame})
+  assert.throws(() => {
+    broken.update({}, item, 0)
+  })
+  const failed = broken.reviewFace(site, resolve)
+  broken.update(frame, item, 0)
+  assert.equal(broken.reviewFace(site, resolve).kind, 'reviewed')
+  broken.dispose()
   fresh.dispose()
+  const meshes = layer.group.children.slice()
   layer.dispose()
+  assert.equal(review.sample().kind, 'unavailable')
+  layer.group.add(...meshes)
+  assert.deepEqual([failed.kind, review.sample().kind], ['unavailable', 'unavailable'])
 })
 
 test('rigid suit hardware remains importable and mislabeled garments leave the outfit alone',()=>{
@@ -229,4 +255,203 @@ test('a buried project prop keeps its shape when updated and previewed, and repo
   layer.previewSurface({delta:new Float32Array(posed.positions.length).fill(.01),scale:1})
   assert.deepEqual(new Box3().setFromObject(layer.group,true),shown)
   layer.dispose()
+}).catch(assert.ifError)
+
+// Deliberately use the actual rigid tailored layer and synthetic spread-arm identity; no body package.
+test('a surface child stages only the current owned native prop cut', async () => {
+  const {createTailored} = await import('../../src/clothing/tailored.js'),
+    {readSurfaceAttachment} = await import('../../src/clothing/surface-attachment.ts'),
+    {bindOffset} = await import('../../src/clothing/surface-pose.ts'),
+    {body, frame} = synthetic()
+  body.jointNames.push('hand_l', 'upperarm_l')
+  const joints = Float32Array.from([...frame.joints, 0.7, 1, 0, 0.2, 1, 0]),
+    reference = {...frame, joints, stature: 175, restPositions: frame.positions},
+    wearer = {...body, anchor: frame.positions},
+    item = createGarment('projectProp', {geometry: prop(), regions: {whole: {fit: {scale: 113, turn: 17}}}}),
+    layer = createTailored(wearer, item, {identity: () => reference}),
+    parent = new Matrix4().makeTranslation(0.04, 0.02, 0),
+    currentPoints = () => {
+      /** @type {unknown} */
+      const value = layer.positions
+      assert.ok(value instanceof Float32Array)
+      return value
+    }
+  joints.set([-0.125, 0.012, 0.09], 12)
+  const neutral = cutPanels(wearer, reference, item).positions
+  assert.equal(layer.reviewAttachmentChild(item, reference).kind, 'unavailable')
+  const posed = {...reference, positions: reference.positions.slice(), joints: reference.joints.slice(), rotations: reference.rotations.slice()}
+  posed.positions[0] = (posed.positions[0] ?? 0) + 0.01
+  posed.joints[13] = (posed.joints[13] ?? 0) + 0.03
+  new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 6).toArray(posed.rotations, 16)
+  layer.update(posed, item, 0)
+  const jointPose = currentPoints().slice(),
+    bind = layer.reviewAttachmentChild(item, posed)
+  assert.ok(bind.kind === 'reviewed')
+  for (let i = 0; i < neutral.length; i += 3) {
+    const point = new Vector3().fromArray(neutral, i).applyMatrix4(bind.childFromRest)
+    assert.ok(point.distanceTo(new Vector3().fromArray(jointPose, i)) < 1e-6)
+  }
+  const offset = bindOffset(parent, bind.childFromRest)
+  assert.ok(offset.kind === 'bound')
+  const attachment = globalThis.structuredClone(readSurfaceAttachment({version: 1, owner: 'parent', source: {parent: 'a'.repeat(64), child: 'b'.repeat(64)}, region: 'fabric', part: 0, triangle: 0, sites: [0, 1, 2], restOffset: offset.restOffset}))
+  assert.equal(bind.apply(parent, attachment).kind, 'unavailable')
+  const linked = {...item, surfaceAttachment: attachment}
+  /** @param {unknown} [value] */
+  const reviewAfterUpdate = (value = linked) => {
+    layer.update(posed, value, 0)
+    const reviewed = layer.reviewAttachmentChild(value, posed)
+    assert.ok(reviewed.kind === 'reviewed')
+    return reviewed
+  }
+  const live = reviewAfterUpdate()
+  assert.equal(bind.apply(parent, attachment).kind, 'unavailable')
+  assert.equal(live.apply(parent, attachment).kind, 'applied')
+  for (let i = 0; i < jointPose.length; i++) {
+    assert.ok(Math.abs((currentPoints()[i] ?? Number.NaN) - (jointPose[i] ?? Number.NaN)) < 1e-6)
+  }
+  const motion = new Matrix4().makeTranslation(0.1, 0.02, 0),
+    mesh = layer.group.children.at(0)
+  assert.ok(mesh instanceof Mesh)
+  /** @type {unknown} */
+  const geometry = mesh.geometry
+  assert.ok(geometry instanceof BufferGeometry)
+  /** @param {unknown} value */
+  const buffer = value => {
+    assert.ok(value instanceof BufferAttribute)
+    return value
+  }
+  const positionAttribute = buffer(geometry.getAttribute('position')),
+    uvAttribute = buffer(geometry.getAttribute('uv')),
+    indexAttribute = buffer(geometry.getIndex())
+  const uv = uvAttribute.array.slice(), indices = indexAttribute.array.slice(), bounds = geometry.boundingBox?.clone()
+  assert.equal(live.apply(motion, attachment).kind, 'applied')
+  assert.notDeepEqual(layer.positions, jointPose)
+  assert.notDeepEqual(geometry.boundingBox, bounds)
+  assert.ok(geometry.boundingSphere !== null)
+  assert.ok(buffer(geometry.getAttribute('normal')).array.every(value => Number.isFinite(value)))
+  assert.deepEqual(uvAttribute.array, uv)
+  assert.deepEqual(indexAttribute.array, indices)
+  // The native cut was originally fitted into the body. Moving to that exact rest placement
+  // reports overlap; translating it clear recomputes and removes the stale warning.
+  const restParent = bind.childFromRest.clone().invert().multiply(parent)
+  assert.equal(live.apply(restParent, attachment).kind, 'applied')
+  assert.match(String(layer.group.userData.fitStatus), /^Overlaps body [1-9]\d* mm$/u)
+  const clearParent = new Matrix4().makeTranslation(0, 1, 0).multiply(restParent)
+  assert.equal(live.apply(clearParent, attachment).kind, 'applied')
+  assert.equal(layer.group.userData.fitStatus, undefined)
+  const held = currentPoints().slice(), malformed = new Matrix4().makeScale(2, 1, 1)
+  assert.equal(live.apply(malformed, attachment).kind, 'unavailable')
+  assert.equal(live.apply(parent, {...attachment}).kind, 'unavailable')
+  assert.deepEqual(currentPoints(), held)
+  const originalX = attachment.restOffset.translation[0]
+  assert.ok(Reflect.set(attachment.restOffset.translation, '0', originalX + 0.3))
+  assert.equal(live.apply(parent, attachment).kind, 'unavailable')
+  assert.deepEqual(currentPoints(), held)
+  assert.ok(Reflect.set(attachment.restOffset.translation, '0', originalX))
+  layer.group.visible = false
+  assert.equal(live.apply(parent, attachment).kind, 'unavailable')
+  assert.equal(layer.reviewAttachmentChild(linked, posed).kind, 'unavailable')
+  layer.group.visible = true
+  assert.equal(live.apply(parent, attachment).kind, 'unavailable')
+  // Resume a completed solve before each independent buffer substitution control.
+  const positioned = reviewAfterUpdate()
+  geometry.setAttribute('position', new BufferAttribute(currentPoints().slice(), 3))
+  assert.equal(positioned.apply(parent, attachment).kind, 'unavailable')
+  assert.deepEqual(currentPoints(), jointPose)
+  geometry.setAttribute('position', positionAttribute)
+  assert.equal(positioned.apply(parent, attachment).kind, 'unavailable')
+  const indexed = reviewAfterUpdate()
+  geometry.setIndex(new BufferAttribute(indexAttribute.array.slice(), 1))
+  assert.equal(indexed.apply(parent, attachment).kind, 'unavailable')
+  geometry.setIndex(indexAttribute)
+  // Native authored objects are mutable. A same-reference edit must not authorize the old cut.
+  const stale = reviewAfterUpdate()
+  assert.throws(() => editRegion(linked, 'whole', 'fit', 'scale', 125), /Unbind the surface attachment/u)
+  // The editor now refuses that edit. Change the record in place, as a stray writer still could.
+  assert.ok(Reflect.set(linked.regions.whole.fit, 'scale', 125))
+  assert.equal(stale.apply(parent, attachment).kind, 'unavailable')
+  assert.deepEqual(currentPoints(), jointPose)
+  reviewAfterUpdate()
+  assert.ok(Reflect.set(linked.regions.whole.fit, 'scale', 113))
+  layer.update(posed, linked, 0)
+  /** @type {unknown} */
+  const authored = Reflect.get(linked, 'geometry')
+  assert.ok(typeof authored === 'object' && authored !== null && 'parts' in authored && Array.isArray(authored.parts))
+  /** @type {unknown} */
+  const part = authored.parts.at(0)
+  assert.ok(typeof part === 'object' && part !== null && 'positions' in part && 'indices' in part && 'uv' in part)
+  for (const [target, key, changed] of [[authored, 'anchor', 'neck_01'], [part.positions, '0', 4], [part.indices, '0', 2], [part.uv, '0', 3]]) {
+    assert.ok(typeof target === 'object' && target !== null && typeof key === 'string')
+    const reviewed = reviewAfterUpdate()
+    /** @type {unknown} */
+    const original = Reflect.get(target, key)
+    assert.ok(Reflect.set(target, key, changed))
+    assert.equal(reviewed.apply(parent, attachment).kind, 'unavailable')
+    layer.update(posed, linked, 0)
+    assert.equal(layer.reviewAttachmentChild(linked, posed).kind, 'unavailable')
+    assert.ok(Reflect.set(target, key, original))
+  }
+  const failed = reviewAfterUpdate()
+  assert.throws(() => { layer.update({}, linked, 0) })
+  assert.equal(failed.apply(parent, attachment).kind, 'unavailable')
+  const recovered = reviewAfterUpdate()
+  assert.equal(recovered.apply(clearParent, attachment).kind, 'applied')
+  const unbound = reviewAfterUpdate(item)
+  assert.deepEqual(currentPoints(), jointPose)
+  assert.equal(recovered.apply(parent, attachment).kind, 'unavailable')
+  const rebuilt = createGarment('projectProp', {geometry: prop(), regions: {whole: {fit: {scale: 125, turn: 17}}}})
+  const final = reviewAfterUpdate(rebuilt)
+  assert.equal(unbound.apply(parent, attachment).kind, 'unavailable')
+  assert.equal(layer.reviewAttachmentChild(item, posed).kind, 'unavailable')
+  const finalMesh = layer.group.children.at(0)
+  assert.ok(finalMesh instanceof Mesh)
+  layer.dispose()
+  layer.group.add(finalMesh)
+  assert.equal(layer.reviewAttachmentChild(rebuilt, posed).kind, 'unavailable')
+  assert.equal(final.apply(parent, attachment).kind, 'unavailable')
+}).catch(assert.ifError)
+
+// Cached playback reads the reviewed corners from the drawn parent, so a section worker must keep
+// the live cut's triangle order and vertex count through the sample it stores and decodes.
+test('a motion sample keeps the reviewed cut order and count', async () => {
+  const {createTailored} = await import('../../src/clothing/tailored.js'),
+    {encodePreview} = await import('../../src/motion/preview-encode.js'),
+    {previewDecoder} = await import('../../src/motion/preview-decode.js'),
+    {body, frame} = synthetic()
+  body.jointNames.push('hand_l', 'upperarm_l')
+  const {templates, templateRotations} = await import('../../src/posing/templates.js')
+  for (const template of Object.values(templates)) {
+    body.jointNames.push(...Object.keys(templateRotations(template)).filter(name => !body.jointNames.includes(name)))
+  }
+  while (body.jointNames.length < 342) {
+    body.jointNames.push(`joint${body.jointNames.length}`)
+  }
+  const joints = new Float32Array(3 * body.jointNames.length)
+  joints.set([...frame.joints, 0.7, 1, 0, 0.2, 1, 0])
+  const rotations = Float32Array.from(body.jointNames.flatMap(() => [0, 0, 0, 1])),
+    rest = {positions: frame.positions, joints, rotations},
+    reference = {...frame, joints, rotations, rest, restPositions: frame.positions, skin: {offsets: [0, 1, 2, 3, 4, 5, 6, 7, 8], jointIds: [7, 7, 7, 7, 8, 8, 8, 8], weights: [1, 1, 1, 1, 1, 1, 1, 1]}},
+    wearer = {...body, anchor: frame.positions, parents: body.jointNames.map(() => -1)},
+    item = createGarment('projectGarment', {geometry: {version: 1, parts: [{region: 'fabric', positions: [125, 70, 0, -125, 70, 0, 125, 180, 15, -125, 180, 0], indices: [0, 1, 2, 2, 1, 3]}]}}),
+    cut = cutPanels(wearer, reference, item),
+    worker = createTailored({...wearer, dynamicPreview: true}, item, {identity: () => reference})
+  worker.update(reference, item, 0)
+  const head = {anchor: joints, teeth: joints, eyeLeft: joints, eyeRight: joints, lashes: joints, raw: joints},
+    encode = encodePreview()
+  /** @type {unknown} */
+  const sample = encode({...reference, head, dynamics: {loads: [0, 0]}}, worker.group.children.map(/** @param {unknown} mesh */ mesh => ({mesh, id: 'panel'})))
+  assert.ok(typeof sample === 'object' && sample !== null && 'layout' in sample)
+  const {layout} = sample
+  assert.ok(typeof layout === 'object' && layout !== null && 'meshes' in layout && Array.isArray(layout.meshes))
+  /** @type {unknown} */
+  const drawn = layout.meshes.at(0)
+  assert.ok(typeof drawn === 'object' && drawn !== null && 'index' in drawn && 'count' in drawn)
+  assert.deepEqual(drawn.index, cut.indices)
+  assert.equal(drawn.count, cut.positions.length / 3)
+  Object.assign(sample, {id: 0})
+  /** @type {unknown} */
+  const decoded = previewDecoder({anchor: frame.positions, triangles: body.triangles}, [sample], [layout], 3, undefined, 0, [item])({index: 1, buffer: undefined, boundary: undefined, hidden: undefined})
+  assert.ok(typeof decoded === 'object' && decoded !== null && 'positions' in decoded && Array.isArray(decoded.positions))
+  assert.deepEqual(decoded.positions.at(6), worker.positions)
+  worker.dispose()
 }).catch(assert.ifError)

@@ -7,7 +7,7 @@ import path from 'node:path'
 import process from 'node:process'
 import {z} from 'zod'
 
-const location = z.object({line: z.int().positive()})
+const location = z.object({column: z.int(), line: z.int().positive()})
 const diagnostic = z.object({
   // Syntax diagnostics can omit the rule code.
   code: z.string().min(1).default('syntax'),

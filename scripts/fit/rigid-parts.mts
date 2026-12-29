@@ -1,11 +1,12 @@
-import {addGarment, createWardrobe} from '../../src/clothing/wardrobe.js'
+import {addGarment, createWardrobe, packWardrobe} from '../../src/clothing/wardrobe.js'
 import {budget, readStaticPart, splitFaces} from './part-source.ts'
 import {readFile, realpath, stat, writeFile} from 'node:fs/promises'
 import {Box3, Color} from 'three'
 import {checkWardrobeSize} from '../../src/clothing/wardrobe-size.js'
 import {evidenceFolder} from '../trial-review.mjs'
 import {surfaceIslands} from './part-islands.ts'
-import {joinParts} from './part-join.ts'
+import {joinSmooth} from './part-seam.ts'
+import type {Mesh} from './part-join.ts'
 import {linearPng} from '../../src/platform/linear-png.js'
 import path from 'node:path'
 import {proposeFaces} from './part-rule.ts'
@@ -44,7 +45,7 @@ const bounds = {
   },
   checkout = path.join(import.meta.dirname, '../..'),
   usage =
-    'Use: source.glb COMPONENT_ID PART_ID to list islands, source.glb COMPONENT_ID PART_OR_ISLAND_ID joint|garment "Label" new.garment.json [mask.json selected|rest], source.glb COMPONENT_ID PART_ID propose RULE_JSON new.mask.json, or rest.garment.json join part.garment.json joint|garment "Label" new.garment.json [whole-before-split.garment.json]. Add --shrink to shrink an oversized texture on export, or --join-edges to a listing to join faces that share an edge position.',
+    'Use: source.glb COMPONENT_ID PART_ID to list islands, source.glb COMPONENT_ID PART_OR_ISLAND_ID joint|garment "Label" new.garment.json [mask.json selected|rest], source.glb COMPONENT_ID PART_ID propose RULE_JSON new.mask.json, or rest.garment.json join part.garment.json joint|garment "Label" new.garment.json [whole-before-split.garment.json]. Add --shrink to shrink an oversized texture on export, --join-edges to a listing to join faces that share an edge position, or --smooth-seam to a join to shade across the cut.',
   command = z.tuple(
     [
       z.string(),
@@ -328,7 +329,8 @@ const bounds = {
     return {faces: islands.find(island => island.id === wanted)?.faces, note}
   },
   typed = globalThis.process.argv.slice(bounds.arguments),
-  words = typed.filter(word => word !== '--shrink' && word !== '--join-edges'),
+  flags = new Set(['--shrink', '--join-edges', ...(typed.includes('join') ? ['--smooth-seam'] : [])]),
+  words = typed.filter(word => !flags.has(word)),
   joinEdges = typed.includes('--join-edges'),
   // When proposing, the label slot holds the rule and the output slot the new mask.
   [source, id, partId, joint, label, output, maskFile, side] = (
@@ -456,6 +458,47 @@ const convert = async (): Promise<Result> => {
   }
   return {bytes: null, note, report}
 }
+// A join only runs in this CLI process. Keep the decoder out of the editor and unpainted joins.
+const checkTextures = async (items: readonly Mesh[]): Promise<void> => {
+  const maps = new Set<string>()
+  for (const item of items) {
+    // Packing separately keeps each input's byte budget independent. Decode shared maps just once.
+    const active: readonly string[] = packWardrobe({items: [item]})?.maps ?? []
+    for (const uri of active) {
+      maps.add(uri)
+    }
+  }
+  if (maps.size === 0) {
+    return
+  }
+  const {default: sharp} = await import('sharp').catch(() => {
+    throw new Error('Run npm ci with the optional packages for this platform before joining painted meshes.')
+  })
+  sharp.block({operation: ['VipsForeignLoad']})
+  sharp.unblock({
+    operation: ['VipsForeignLoadJpegBuffer', 'VipsForeignLoadPngBuffer', 'VipsForeignLoadWebpBuffer']
+  })
+  const checkMap = async (uri: string): Promise<void> => {
+    const [header, encoded = ''] = uri.split(',')
+    try {
+      const bytes = globalThis.Buffer.from(globalThis.atob(encoded), 'latin1')
+      const image = sharp(bytes, {failOn: 'warning', limitInputPixels: budget.texturePixels ** 2})
+      const {format} = await image.metadata()
+      if (header !== `data:image/${format};base64`) {
+        throw new TypeError('Wrong texture format.')
+      }
+      await image.raw().toBuffer()
+    } catch {
+      throw new Error('Check the damaged or unsupported texture and retry with a PNG, JPEG or WebP image.')
+    }
+  }
+  // Keep just one decode in flight, even if the packets contain many different images.
+  await [...maps].reduce(async (previous: Readonly<Promise<void>>, uri: string) => {
+    await previous
+    await checkMap(uri)
+  }, Promise.resolve())
+}
+
 const readPacket = async (file: string): ReturnType<typeof readMesh> => {
     // The real path, so a link cannot lead into a checkout.
     const resolved = await realpath(file)
@@ -482,12 +525,13 @@ const readPacket = async (file: string): ReturnType<typeof readMesh> => {
       throw new TypeError(usage)
     }
     const [rest, part, whole] = await Promise.all([
-        readPacket(source),
-        readPacket(partId),
-        typeof maskFile === 'string' ? readPacket(maskFile) : undefined
-      ]),
-      {bytes, openEdges, splitIdentity} = joinParts({joint, part, rest, whole}, label)
-    return {bytes, report: `${JSON.stringify({openEdges, splitIdentity})}\n`}
+      readPacket(source),
+      readPacket(partId),
+      typeof maskFile === 'string' ? readPacket(maskFile) : undefined
+    ])
+    const joined = joinSmooth({joint, part, rest, whole}, label, typed.includes('--smooth-seam'))
+    await checkTextures(whole ? [rest, part, whole] : [rest, part])
+    return joined
   }
 
 const result = await (id === 'join' ? joinPackets() : convert())
