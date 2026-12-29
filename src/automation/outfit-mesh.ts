@@ -215,20 +215,20 @@ export default class OutfitMesh extends OutfitEdit {
     return {id: previous.id, version}
   }
 
-  #swapped(layer: Readonly<{id: string}>): Readonly<{items: unknown; selected: unknown; version: unknown}> {
+  #swapped(layer: Readonly<{id: string}>): Readonly<{items: unknown; selected?: unknown; version?: unknown}> {
     const {wardrobe} = this.state
     if (!OutfitEdit.isWardrobe(wardrobe)) {
       throw new CommandError('Unknown worn layer. Read humanoit_list_outfit again.')
     }
+    // The native saved-document comparator preserves object key order. Replace only the items.
     return {
+      ...wardrobe,
       items: wardrobe.items.map((item: Layer) => {
         if (item.id === layer.id) {
           return layer
         }
         return item
-      }),
-      selected: wardrobe.selected,
-      version: wardrobe.version
+      })
     }
   }
 
