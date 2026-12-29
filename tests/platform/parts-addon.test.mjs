@@ -333,6 +333,22 @@ await test('relay retires native cancellations and never re-enables stale catalo
     await relay.close()
     await relay.close()
     assert.equal(closes, 2)
+    const faulty = new PartRelay(
+      await openWorkFolder(root),
+      {
+        ...port(message => {
+          sent.push(message)
+        }),
+        close: () => {
+          throw new Error('synthetic close failure')
+        }
+      },
+      port(message => {
+        replies.push(message)
+      })
+    )
+    await faulty.close()
+    assert.equal(closes, 3)
     await rm(root, {recursive: true, force: false})
   }
 })

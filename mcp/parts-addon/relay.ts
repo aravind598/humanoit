@@ -60,7 +60,11 @@ class PartRelay {
     this.pending.clear()
     this.seen.clear()
     this.cancelledProgress.clear()
-    await Promise.allSettled([this.upstream.close(), this.downstream.close()])
+    // Even a synchronous transport failure must not skip closing the other port.
+    const settle = async (port: Port): Promise<void> => {
+      await port.close()
+    }
+    await Promise.allSettled([settle(this.upstream), settle(this.downstream)])
   }
 
   private async inspectLocal(id: RequestId, input: unknown): Promise<void> {
