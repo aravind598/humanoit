@@ -311,21 +311,128 @@ function difference(previous,current){
   return {metrics,landmarks,changedRegions,bounds:current.bounds.map((v,k)=>subtract(v,previous.bounds[k]))}
 }
 
+const zoneCornerCount = 3,
+  zoneExampleLimit = 8,
+  /** @type {import('zod').ZodType<Readonly<ArrayLike<number>>>} */
+  cornerIndices = z.custom(value => Array.isArray(value) || ArrayBuffer.isView(value)),
+  zoneSurface = z.object({index: cornerIndices.nullish(), world: collected.shape.world}),
+  zoneRig = z
+    .object({
+      dominant: z.instanceof(Int32Array),
+      tags: z.array(z.string().nullable()),
+      summary: z.object({selected: z.unknown(), invalid: z.number()})
+    })
+    .nullable(),
+  zoneQuery = z.object({zone: z.string().optional(), against: z.string().optional()})
+
+/**
+ * @param {number} completeFaces - All-corners matches.
+ * @param {number} mixedFaces - Partial-corner matches.
+ * @param {readonly number[]} examples - Bounded source face IDs.
+ * @param {number} invalid - Count of vertices with invalid skin weights.
+ */
+function zoneFaceReport(completeFaces, mixedFaces, examples, invalid) {
+  if (invalid > 0) {
+    return {unavailable: 'Invalid skin weights.'}
+  }
+  return {
+    method: 'dominant-weight',
+    completeFaces,
+    mixedFaces,
+    examples,
+    partial: completeFaces > examples.length
+  }
+}
+
+/**
+ * Scan source triangles once for the explicit zone. All three dominant-weight corners must match.
+ * Only clearance needs the full index list; the highlight diagnostic retains at most eight examples.
+ * @param {unknown} surface - Validated inspection surface, not an exported/rendered face map.
+ * @param {unknown} rig - Existing dominant joint classification.
+ * @param {unknown} query - Inspection request.
+ */
+function zoneTriangles(surface, rig, query) {
+  const {zone, against} = zoneQuery.parse(query)
+  if (zone === undefined) {
+    return undefined
+  }
+  const weights = zoneRig.parse(rig)
+  if (weights === null) {
+    return {report: {unavailable: 'No available skin rig.'}}
+  }
+  if (weights.summary.selected === undefined || weights.summary.selected === null) {
+    return {
+      report: {unavailable: weights.summary.invalid > 0 ? 'Invalid skin weights.' : 'Unknown rig zone.'}
+    }
+  }
+  const {index, world} = zoneSurface.parse(surface),
+    {dominant, tags} = weights,
+    at = (/** @type {number} */ corner) => index?.[corner] ?? corner,
+    matches = (/** @type {number} */ vertex) => tags[dominant[vertex] ?? -1] === zone,
+    corners = index?.length ?? world.length / zoneCornerCount,
+    examples = [],
+    indices = [],
+    faceIds = []
+  let completeFaces = 0,
+    mixedFaces = 0
+  for (let corner = 0; corner < corners; corner += zoneCornerCount) {
+    const first = at(corner),
+      second = at(corner + 1),
+      third = at(corner + 2),
+      count = Number(matches(first)) + Number(matches(second)) + Number(matches(third))
+    if (count === zoneCornerCount) {
+      completeFaces += 1
+      const face = corner / zoneCornerCount
+      if (examples.length < zoneExampleLimit) {
+        examples.push(face)
+      }
+      if (against !== undefined) {
+        indices.push(first, second, third)
+        faceIds.push(face)
+      }
+    } else if (count > 0) {
+      mixedFaces += 1
+    }
+  }
+  return {
+    report: zoneFaceReport(completeFaces, mixedFaces, examples, weights.summary.invalid),
+    index: new Uint32Array(indices),
+    faceIds
+  }
+}
+
+/**
+ * Attach the optional diagnostic without changing the existing inspection row or snapshot contract.
+ * @param {Readonly<object>} result - Diagnostics from surfaceAudit.
+ * @param {unknown} source - Editor or GLB identity space.
+ * @param {unknown} row - Current component row.
+ * @param {unknown} surface - Collected surface.
+ * @param {unknown} rig - Dominant weights.
+ * @param {unknown} query - Inspection request.
+ */
+function attachZoneFaces(result, source, row, surface, rig, query) {
+  const selection = zoneTriangles(surface, rig, query)
+  if (selection !== undefined) {
+    const {zone} = zoneQuery.parse(query),
+      {id} = z.object({id: z.string()}).parse(row),
+      {layout: currentLayout} = z.object({layout: z.string()}).parse(result)
+    Object.assign(result, {zoneFaces: {...selection.report, source, id, layout: currentLayout, zone}})
+  }
+  return selection
+}
+
 function comparator(items,query,selected,rig){
   let index,faceIds
   if(query.zone){
     if(!rig?.summary.selected)return ()=>({unavailable:'No matching region on this surface.'})
-    const faces=[]
-    faceIds=[]
-    const at=k=>selected.index?.[k]??k
-    const match=i=>rig.tags[rig.dominant[i]]===query.zone
-    for(let k=0;k<(selected.index?.length??selected.world.length/3);k+=3)
-      if(match(at(k))&&match(at(k+1))&&match(at(k+2))){
-        faces.push(at(k),at(k+1),at(k+2))
-        faceIds.push(k/3)
-      }
-    if(!faces.length)return ()=>({unavailable:'No complete triangles in this region.'})
-    index=new Uint32Array(faces)
+    const complete = z
+      .object({index: z.instanceof(Uint32Array), faceIds: z.array(z.number())})
+      .parse(selected)
+    if (complete.index.length === 0) {
+      return () => ({unavailable: 'No complete triangles in this region.'})
+    }
+    index = complete.index
+    faceIds = complete.faceIds
   }
   const other=items.find(r=>r.id===query.against)
   if(!other?.read||other.id===query.id||other.vertices>250000)
@@ -348,6 +455,7 @@ export function diagnose(source,row,surface,query,items){
   const result=surfaceAudit(surface),rig=rigAudit(surface,query)
   if(query.budget)result.cost.exceeded=Object.keys(query.budget).filter(k=>result.cost[k]>query.budget[k])
   result.rig=rig?.summary??null
+  const zoneFaces = attachZoneFaces(result, source, row, surface, rig, query)
   if(surface.anatomy){
     try{result.anatomy=surface.anatomy()}
     catch{result.anatomy={unavailable:'No matching survey landmarks.'}}
@@ -355,7 +463,8 @@ export function diagnose(source,row,surface,query,items){
   let compare
   if(query.against){
     try{
-      compare = comparator(items, query, buried.mark(surface, row), rig)
+      buried.mark(surface, row)
+      compare = comparator(items, query, zoneFaces, rig)
       result.clearance=compare(surface)
     }catch{result.clearance={unavailable:'Cannot evaluate the second surface.'}}
   }

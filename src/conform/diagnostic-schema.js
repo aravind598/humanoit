@@ -64,6 +64,29 @@ export const diagnosticResult=z.union([unavailable,z.strictObject({
     materialScanTruncated:z.boolean(),exceeded:z.array(name).max(3).optional()}),
       limits: z.lazy(() => verdictReport).optional(),
   rig:rig.nullable(),anatomy:z.union([anatomy,unavailable]).optional(),clearance:clearance.optional(),
+      // The published row contract is open; this optional diagnostic is still checked strictly.
+      zoneFaces: z
+        .union([
+          z.strictObject({
+            source: z.enum(['editor', 'glb']),
+            id: geometryQuery.shape.id.unwrap(),
+            layout: name,
+            zone: geometryQuery.shape.zone.unwrap(),
+            unavailable: z.string()
+          }),
+          z.strictObject({
+            source: z.enum(['editor', 'glb']),
+            id: geometryQuery.shape.id.unwrap(),
+            layout: name,
+            zone: geometryQuery.shape.zone.unwrap(),
+            method: z.literal('dominant-weight'),
+            completeFaces: n,
+            mixedFaces: n,
+            examples: z.array(n).max(8),
+            partial: z.boolean()
+          })
+        ])
+        .optional(),
   poseMethod:z.string().optional(),poses:z.array(pose).max(4).optional(),metricNames:z.array(name).length(7),
       // Face IDs, bounded like the eight vertex IDs of a query.
       defects: z

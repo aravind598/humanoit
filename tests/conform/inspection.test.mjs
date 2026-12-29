@@ -6,6 +6,8 @@ import {inspectFigure} from '../../src/automation/inspect-figure.js'
 import {linearPng} from '../../src/platform/linear-png.js'
 import {chunks,compactGlb,writeGlb} from '../../src/rig/sparse.js'
 import {inspectGLB} from '../../scripts/inspect-glb.mjs'
+import {diagnosticResult} from '../../src/conform/diagnostic-schema.js'
+import {z} from 'zod'
 
 function fixture(broken = false, external = false, node = {}) {
   /** @type {Record<string, unknown> & Record<'accessors' | 'bufferViews' | 'nodes', object[]>} */
@@ -219,4 +221,133 @@ test('GLB audit compares a named skin region across two embedded poses and detec
   assert.deepEqual(b.change.changedRegions,['leftHand'])
   json.meshes[1].primitives[0].indices=undefined
   assert(run({baseline:a.snapshot}).change.unavailable)
+})
+
+// Six indexed vertices: two mixed left triangles, two complete right forearm triangles.
+/**
+ * @param {readonly number[]} faces - Original source triangle order.
+ * @param {boolean} [invalid] - Make one skin weight sum incomplete.
+ */
+const rigPanel = (faces, invalid = false) => {
+  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 1, 0, 1, 1, 0, 2, 1, 0]),
+    joints = new Uint8Array([0, 1, 1, 0, 1, 1].flatMap(joint => [joint, 0, 0, 0])),
+    weights = new Float32Array(Array.from({length: 24}, (_, i) => (i % 4 === 0 ? 1 : 0))),
+    indices = new Uint16Array(faces),
+    jointOffset = positions.byteLength,
+    weightOffset = jointOffset + joints.byteLength,
+    indexOffset = weightOffset + weights.byteLength,
+    bytes = new Uint8Array(indexOffset + indices.byteLength)
+  if (invalid) {
+    weights[0] = 0.5
+  }
+  bytes.set(new Uint8Array(positions.buffer), 0)
+  bytes.set(joints, jointOffset)
+  bytes.set(new Uint8Array(weights.buffer), weightOffset)
+  bytes.set(new Uint8Array(indices.buffer), indexOffset)
+  return writeGlb(
+    {
+      asset: {version: '2.0'},
+      scene: 0,
+      scenes: [{nodes: [0, 1, 2, 3]}],
+      nodes: [{mesh: 0, skin: 0}, {name: 'UpperArm_L'}, {name: 'LowerArm_L'}, {mesh: 1}],
+      skins: [{joints: [1, 2]}],
+      meshes: [
+        {primitives: [{attributes: {POSITION: 0, JOINTS_0: 1, WEIGHTS_0: 2}, indices: 3}]},
+        {primitives: [{attributes: {POSITION: 0}, indices: 3}]}
+      ],
+      accessors: [
+        {bufferView: 0, componentType: 5126, count: 6, type: 'VEC3'},
+        {bufferView: 1, componentType: 5121, count: 6, type: 'VEC4'},
+        {bufferView: 2, componentType: 5126, count: 6, type: 'VEC4'},
+        {bufferView: 3, componentType: 5123, count: faces.length, type: 'SCALAR'}
+      ],
+      bufferViews: [
+        {buffer: 0, byteOffset: 0, byteLength: positions.byteLength},
+        {buffer: 0, byteOffset: jointOffset, byteLength: joints.byteLength},
+        {buffer: 0, byteOffset: weightOffset, byteLength: weights.byteLength},
+        {buffer: 0, byteOffset: indexOffset, byteLength: indices.byteLength}
+      ],
+      buffers: [{byteLength: bytes.length}]
+    },
+    bytes
+  )
+}
+
+/**
+ * @param {unknown} bytes - Synthetic GLB.
+ * @param {Readonly<{id: string, audit: boolean, zone?: string}>} query - Existing inspection query.
+ */
+const readAudit = (bytes, query) => {
+  const row = z
+    .object({rows: z.array(z.object({audit: diagnosticResult}))})
+    .parse(inspectGLB(bytes, query))
+    .rows.at(0)
+  assert.ok(row !== undefined && 'layout' in row.audit)
+  return row.audit
+}
+
+test('named rig-zone faces preserve the original layout and separate mixed triangles', () => {
+  const left = [0, 1, 4, 0, 4, 3],
+    right = [1, 2, 5, 1, 5, 4],
+    first = rigPanel([...left, ...right]),
+    second = rigPanel([...right, ...left]),
+    query = {id, audit: true, zone: 'leftForearm'},
+    a = readAudit(first, query),
+    b = readAudit(second, query)
+  assert.ok(a.rig !== null && b.rig !== null)
+  assert.deepEqual(a.rig.selected, b.rig.selected)
+  assert.equal(a.layout, '6-12-908980219')
+  assert.equal(b.layout, '6-12-2409688423')
+  assert.deepEqual(a.zoneFaces, {
+    source: 'glb',
+    id,
+    layout: a.layout,
+    zone: 'leftForearm',
+    method: 'dominant-weight',
+    completeFaces: 2,
+    mixedFaces: 2,
+    examples: [2, 3],
+    partial: false
+  })
+  assert.deepEqual(b.zoneFaces, {...a.zoneFaces, layout: b.layout, examples: [0, 1]})
+  const upper = readAudit(first, {...query, zone: 'leftUpperArm'}).zoneFaces
+  assert.deepEqual(upper, {
+    ...a.zoneFaces,
+    zone: 'leftUpperArm',
+    completeFaces: 0,
+    mixedFaces: 2,
+    examples: []
+  })
+  const missing = readAudit(first, {...query, zone: 'leftArm'}).zoneFaces
+  assert.deepEqual(missing, {
+    source: 'glb',
+    id,
+    layout: a.layout,
+    zone: 'leftArm',
+    unavailable: 'Unknown rig zone.'
+  })
+  const unskinned = readAudit(first, {...query, id: 'node:3/primitive:0'}).zoneFaces
+  assert.deepEqual(unskinned, {
+    source: 'glb',
+    id: 'node:3/primitive:0',
+    layout: a.layout,
+    zone: 'leftForearm',
+    unavailable: 'No available skin rig.'
+  })
+  const invalid = z
+    .object({rows: z.array(z.object({unavailable: z.string()}))})
+    .parse(inspectGLB(rigPanel([...left, ...right], true), query))
+  assert.equal(typeof invalid.rows.at(0)?.unavailable, 'string')
+  const ordinary = readAudit(first, {id, audit: true})
+  assert.equal(ordinary.zoneFaces, undefined)
+  const repeated = rigPanel([...left, ...Array.from({length: 5}, () => right).flat()])
+  const sample = readAudit(repeated, query).zoneFaces
+  assert.ok(sample !== undefined && 'completeFaces' in sample)
+  assert.equal(sample.completeFaces, 10)
+  assert.equal(sample.mixedFaces, 2)
+  assert.deepEqual(sample.examples, [2, 3, 4, 5, 6, 7, 8, 9])
+  assert.equal(sample.partial, true)
+}).catch((/** @type {unknown} */ error) => {
+  globalThis.console.error(error)
+  globalThis.process.exitCode = 1
 })

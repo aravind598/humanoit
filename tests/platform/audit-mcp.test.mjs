@@ -14,7 +14,19 @@
  * }>} Part
  */
 
-import {BoxGeometry, BufferGeometry, Group, Mesh, MeshBasicMaterial, OrthographicCamera, Vector3} from 'three'
+import {
+  Bone,
+  BoxGeometry,
+  BufferAttribute,
+  BufferGeometry,
+  Group,
+  Mesh,
+  MeshBasicMaterial,
+  OrthographicCamera,
+  Skeleton,
+  SkinnedMesh,
+  Vector3
+} from 'three'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 import assert from 'node:assert/strict'
@@ -534,6 +546,135 @@ await test(
     mock.timers.tick(1)
     assert.deepEqual(view.outlines(), [])
     assert.equal(state(), before)
+  }
+)
+
+await test(
+  'a named rig zone supplies editor-local examples to highlight only the chosen mesh',
+  /** @param {Context} context - Restores globals and timers. */
+  async context => {
+    const view = display(context),
+      {ctx, holder, mesh} = stage(view.add),
+      body = ctx.stage.figure.mesh,
+      vertices = new Float32Array([0, 0, 0, 0.25, 0, 0, 0.5, 0, 0, 0, 0.25, 0, 0.25, 0.25, 0, 0.5, 0.25, 0]),
+      joints = [0, 1, 1, 0, 1, 1].flatMap(joint => [joint, 0, 0, 0]),
+      weights = Array.from({length: 24}, (_, lane) => Number(lane % 4 === 0)),
+      near = [0, 1, 4, 0, 4, 3],
+      far = [1, 2, 5, 1, 5, 4],
+      bodyGeometry = new BufferGeometry(),
+      sleeveGeometry = new BufferGeometry(),
+      upper = new Bone(),
+      lower = new Bone()
+    bodyGeometry.setAttribute('position', new BufferAttribute(vertices, 3))
+    bodyGeometry.setIndex([...near, ...far])
+    body.geometry = bodyGeometry
+    body.position.x = -1
+    Object.assign(ctx.stage.figure, {geometry: bodyGeometry})
+    Object.assign(ctx, {
+      body: {
+        jointNames: ['UpperArm_L', 'LowerArm_L'],
+        parents: [-1, 0],
+        skinIndices: joints,
+        skinWeights: weights
+      },
+      model: {joints: [0, 0, 0, 0, 0, 0]}
+    })
+
+    // A separate skinned garment has the same named joints but a different face order and position.
+    sleeveGeometry.setAttribute('position', new BufferAttribute(vertices.slice(), 3))
+    sleeveGeometry.setAttribute('skinIndex', new BufferAttribute(new Uint16Array(joints), 4))
+    sleeveGeometry.setAttribute('skinWeight', new BufferAttribute(new Float32Array(weights), 4))
+    sleeveGeometry.setIndex([...far, ...near])
+    upper.name = 'UpperArm_L'
+    lower.name = 'LowerArm_L'
+    const garment = new SkinnedMesh(sleeveGeometry, new MeshBasicMaterial())
+    garment.add(upper, lower)
+    garment.bind(new Skeleton([upper, lower]))
+    garment.position.x = 0.5
+    holder.remove(mesh)
+    holder.add(garment)
+    ctx.stage.figure.group.updateMatrixWorld()
+
+    const report = z.object({
+      rows: z.array(
+        z.object({
+          audit: z.object({
+            zoneFaces: z.object({
+              id: z.string(),
+              source: z.literal('editor'),
+              layout: z.string(),
+              zone: z.string(),
+              completeFaces: z.int(),
+              mixedFaces: z.int(),
+              examples: z.array(z.int()),
+              partial: z.boolean()
+            })
+          })
+        })
+      )
+    })
+    /** @param {string} id - The selected native component ID. */
+    const read = async id => {
+      /** @type {unknown} */
+      const result = await runEditorCommand(ctx, 'control', 'humanoit_inspect_geometry', {
+        id,
+        audit: true,
+        zone: 'leftForearm'
+      })
+      const row = report.parse(result).rows.at(0)
+      assert.ok(row)
+      return row.audit.zoneFaces
+    }
+    const before = JSON.stringify([
+        ctx.stage.figure.group.toJSON(),
+        Reflect.get(ctx, 's'),
+        ctx.undo,
+        ctx.redo
+      ]),
+      bodyZone = await read('body'),
+      sleeveZone = await read('figure/2/0')
+    assert.deepEqual(bodyZone.examples, [2, 3])
+    assert.deepEqual(sleeveZone.examples, [0, 1])
+    assert.notEqual(bodyZone.layout, sleeveZone.layout)
+    assert.equal(sleeveZone.completeFaces, 2)
+    assert.equal(sleeveZone.mixedFaces, 2)
+    assert.equal(sleeveZone.partial, false)
+    const query = {id: sleeveZone.id, expectedLayout: sleeveZone.layout, faces: sleeveZone.examples}
+    assert.throws(() => {
+      runEditorCommand(ctx, 'inspect', 'humanoit_inspect_geometry', {id: sleeveZone.id, zone: 'leftForearm'})
+    }, /Inspect only/u)
+    await assert.rejects(highlight(ctx, query, 'inspect'), /Inspect only/u)
+    assert.deepEqual(await highlight(ctx, query), {shown: 2})
+    assert.deepEqual(view.outlines(), ['275,200 300,200 300,175', '275,200 300,175 275,175'])
+    assert.equal(
+      JSON.stringify([ctx.stage.figure.group.toJSON(), Reflect.get(ctx, 's'), ctx.undo, ctx.redo]),
+      before
+    )
+    // Invalid resident weights must be unavailable whether any dominant corners remain or none.
+    const checkInvalidWeights = async () => {
+        /** @type {unknown} */
+        const result = await runEditorCommand(ctx, 'control', 'humanoit_inspect_geometry', {
+          id: 'body',
+          audit: true,
+          zone: 'leftForearm'
+        })
+        const row = z
+          .object({
+            rows: z.array(z.object({audit: z.object({zoneFaces: z.object({unavailable: z.string()})})}))
+          })
+          .parse(result)
+          .rows.at(0)
+        assert.equal(row?.audit.zoneFaces.unavailable, 'Invalid skin weights.')
+      },
+      originalWeights = weights.slice()
+    weights[0] = 0.5
+    await checkInvalidWeights()
+    weights.fill(0)
+    await checkInvalidWeights()
+    weights.splice(0, weights.length, ...originalWeights)
+    sleeveGeometry.setIndex([...near, ...far])
+    await assert.rejects(highlight(ctx, query), /layout changed/u)
+    await highlight(ctx, {})
   }
 )
 
