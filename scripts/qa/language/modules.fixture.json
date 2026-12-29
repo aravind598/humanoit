@@ -3,6 +3,10 @@
     "source": "import 'node:crypto'\nimport 'node:fs/promises'\nimport 'node:os'\nimport 'node:util'\nimport 'node:fs'\nimport 'node:process'\nimport 'node:path'\nimport 'node:assert/strict'\nimport 'node:test'\nimport 'node:child_process'\nimport 'node:module'\nimport '../shared.js'\nJSON.parse('{}').unsafe()\nPromise.resolve()\nasync function load() { await Promise.resolve() }\nawait Promise.resolve()\nconst first = true\nconst second = false\nfunction grouped() { const left = true, right = false }",
     "rules": ["import(no-nodejs-modules)", "typescript(no-unsafe-call)", "typescript(no-floating-promises)", "node(no-top-level-await)"],
     "expected": {
+      "mcp/parts-addon/work-folder.ts": [1, 3, 4, 6, 8, 9, 10, 11, 13, 14, 16],
+      "mcp/parts-addon/work-folder-copy.ts": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16],
+      "tests/platform/parts-addon.test.mjs": [1, 4, 5, 6, 10, 11, 13, 14],
+      "tests/platform/parts-addon-copy.test.mjs": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16],
       "desktop/main.ts": [1, 3, 4, 5, 6, 7, 8, 9, 11, 13, 14, 16],
       "desktop/main-copy.ts": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 16],
       "tests/platform/desktop.test.mjs": [1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 14],

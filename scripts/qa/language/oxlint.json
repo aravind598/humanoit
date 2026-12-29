@@ -37,6 +37,19 @@
       "rules": {"react/rules-of-hooks": "warn", "react/exhaustive-deps": "warn"}
     },
     {
+      "files": ["mcp/parts-addon/work-folder.ts"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:fs", "node:fs/promises", "node:path"]}]
+      }
+    },
+    {
+      "files": ["tests/platform/parts-addon.test.mjs"],
+      "rules": {
+        "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:fs/promises", "node:os", "node:path", "node:test"]}],
+        "node/no-top-level-await": "off"
+      }
+    },
+    {
       "files": ["tests/clothing/normal-export.test.mjs"],
       "rules": {
         "import/no-nodejs-modules": ["warn", {"allow": ["node:assert/strict", "node:test"]}]
