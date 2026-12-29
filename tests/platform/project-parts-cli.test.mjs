@@ -8,6 +8,7 @@ import {normalizeWardrobe} from '../../src/clothing/wardrobe.js'
 import os from 'node:os'
 import {joinParts} from '../../scripts/fit/part-join.ts'
 import {readMesh, startReplacement} from '../../src/clothing/project-parts.ts'
+import sharp from 'sharp'
 import {writeGlb} from '../../src/rig/sparse.js'
 
 const checkout = `${import.meta.dirname}/../..`,
@@ -373,6 +374,113 @@ try {
       })
     )
     assert.equal(await readFile(whole, 'utf8'), original)
+
+    // The apex is one indexed vertex, even though each incident edge is paired.
+    const bases = list('-35 0 0 -5 0 0 -35 30 0 5 0 0 35 0 0 5 30 0'),
+      rim = packet('base', bases, list('0 2 1 3 5 4')),
+      pinched = list('0 1 6 1 2 6 2 0 6 3 4 6 4 5 6 5 3 6'),
+      separate = list('0 1 6 1 2 6 2 0 6 3 4 7 4 5 7 5 3 7'),
+      wire = `${scratch}/vertex-link-base.garment.json`,
+      /** @type {readonly Readonly<{name: string, positions: readonly number[], indices: readonly number[], refuse: boolean, uv?: readonly number[]}>[]} */
+      alternatives = [
+        {name: 'pinched', positions: [...bases, ...list('0 10 30')], indices: pinched, refuse: true},
+        {
+          name: 'separate',
+          positions: [...bases, ...list('-1 10 30 1 10 30')],
+          indices: separate,
+          refuse: false
+        },
+        // Coincident centres are still different indexed vertices and do not imply a pinch.
+        {
+          name: 'coincident',
+          positions: [...bases, ...list('0 10 30 0 10 30')],
+          indices: separate,
+          refuse: false
+        },
+        // One neighbour is duplicated for a UV seam; its position still connects the link.
+        {
+          name: 'uv',
+          positions: [...bases, ...list('-1 10 30 1 10 30 -5 0 0')],
+          indices: separate.with(3, 8),
+          uv: list('0 0 1 0 0 1 0 0 1 0 0 1 0.5 0.5 0.5 0.5 0.25 0.25'),
+          refuse: false
+        }
+      ]
+    await writeFile(wire, rim)
+    await Promise.all(
+      alternatives.map(async ({name, positions, indices, refuse, uv}) => {
+        const part = packet('cap', positions, indices, uv),
+          input = `${scratch}/vertex-link-${name}.garment.json`,
+          output = `${scratch}/vertex-link-${name}-joined.garment.json`
+        await writeFile(input, part)
+        const result = run([wire, 'join', input, 'head', label, output])
+        if (refuse) {
+          assert.notEqual(result.status, 0, name)
+          assert.match(result.stderr, /non-manifold vertex.*cap.*6/u)
+          await assert.rejects(readFile(output), {code: 'ENOENT'})
+        } else {
+          assert.deepEqual([result.status, result.stderr], [0, ''], name)
+          assert.deepEqual(JSON.parse(result.stdout), {openEdges: 0, splitIdentity: 'unchecked'})
+          const wardrobe = reopen(JSON.parse(await readFile(output, 'utf8')))
+          assert.deepEqual(wardrobe.items[0]?.geometry, {
+            anchor: 'head',
+            version: 1,
+            parts: [
+              {region: 'base', positions: bases, indices: list('0 2 1 3 5 4')},
+              {region: 'cap', positions, indices, ...(uv === undefined ? {} : {uv})}
+            ]
+          })
+        }
+        assert.equal(await readFile(input, 'utf8'), part)
+      })
+    )
+    assert.equal(await readFile(wire, 'utf8'), rim)
+
+    // Both sides have open fans. Welding can close two rings on just one remainder index.
+    const oneApex = [...bases, ...list('0 10 30')],
+      twoApexes = [...oneApex, ...list('0 10 30')],
+      keptFaces = list('0 2 1 3 5 4 0 1 6 3 4 7'),
+      returnedFaces = list('1 2 6 2 0 6 4 5 7 5 3 7'),
+      allFaces = [...keptFaces, ...returnedFaces],
+      reference = packet('surface', twoApexes, allFaces),
+      returned = packet('patch', twoApexes, returnedFaces),
+      sharedRim = packet('rim', oneApex, keptFaces.with(keptFaces.length - 1, 6)),
+      splitRim = packet('rim', twoApexes, keptFaces),
+      beforeWeld = `${scratch}/weld-original.garment.json`,
+      patchFile = `${scratch}/weld-patch.garment.json`,
+      sharedFile = `${scratch}/weld-shared.garment.json`,
+      splitFile = `${scratch}/weld-split.garment.json`,
+      refusedFile = `${scratch}/weld-pinched.garment.json`,
+      validFile = `${scratch}/weld-valid.garment.json`
+    await Promise.all([
+      writeFile(beforeWeld, reference),
+      writeFile(patchFile, returned),
+      writeFile(sharedFile, sharedRim),
+      writeFile(splitFile, splitRim)
+    ])
+    const weld = ['join', patchFile, 'head', label],
+      refused = run([sharedFile, ...weld, refusedFile, beforeWeld, '--smooth-seam'])
+    assert.equal(refused.status, 1, refused.stdout)
+    assert.equal(refused.stdout, '')
+    assert.match(refused.stderr, /non-manifold vertex.*surface.*6/u)
+    await assert.rejects(readFile(refusedFile), {code: 'ENOENT'})
+    const valid = run([splitFile, ...weld, validFile, beforeWeld, '--smooth-seam'])
+    assert.deepEqual([valid.status, valid.stderr], [0, ''])
+    assert.deepEqual(JSON.parse(valid.stdout), {
+      openEdges: 0,
+      sharedVertices: 8,
+      splitIdentity: 'unchecked'
+    })
+    const resultLayer = reopen(JSON.parse(await readFile(validFile, 'utf8'))).items[0]
+    assert.deepEqual(resultLayer?.geometry, {
+      anchor: 'head',
+      parts: [{region: 'surface', positions: twoApexes, indices: allFaces}],
+      version: 1
+    })
+    assert.equal(await readFile(beforeWeld, 'utf8'), reference)
+    assert.equal(await readFile(patchFile, 'utf8'), returned)
+    assert.equal(await readFile(sharedFile, 'utf8'), sharedRim)
+    assert.equal(await readFile(splitFile, 'utf8'), splitRim)
   }
   // Plain, mirrored, fitted and unmapped exports in native units. The source stays unchanged.
   {
@@ -1403,6 +1511,66 @@ try {
         [paint.color, '#123456']
       )
 
+      // A valid header alone does not prove that the paint decodes. The damaged cases keep
+      // the start of a real image and stop before the pixels are complete.
+      const sample = sharp({create: {background: '#123456', channels: 3, height: 4, width: 8}}),
+        samples = await Promise.all([
+          sample.clone().png().toBuffer(),
+          sample.clone().jpeg().toBuffer(),
+          sample.clone().webp().toBuffer()
+        ]),
+        /** @type {(name: string, map: string, reason?: Readonly<RegExp>, options?: readonly string[]) => Promise<void>} */
+        checkTexture = async (name, map, reason, options = []) => {
+          const input = `${scratch}/${name}.garment.json`,
+            destination = `${scratch}/${name}-joined.garment.json`,
+            withTexture = {
+              ...raised,
+              regions: {[region]: {material: {color: '#123456', colorMap: '@map:0'}}}
+            },
+            original = JSON.stringify({items: [withTexture], maps: [map], version: 1})
+          await writeFile(input, original)
+          const result = run([files.rest, 'join', input, 'head', 'Joined', destination, ...options])
+          if (reason) {
+            assert.notEqual(result.status, 0)
+            assert.match(result.stderr, reason)
+            assert.doesNotMatch(result.stderr, /broken!|base64,/u)
+            assert.equal(result.stdout, '')
+            await assert.rejects(readFile(destination), {code: 'ENOENT'})
+          } else {
+            assert.deepEqual([result.status, result.stderr], [0, ''])
+            const reopened = await meshFrom(await readFile(destination, 'utf8'))
+            assert.equal(reopened.regions[region]?.material.colorMap, map)
+            assert.equal(reopened.regions[region].material.color, '#123456')
+            assert.deepEqual(reopened.geometry.parts[0], restPiece)
+          }
+          assert.equal(await readFile(input, 'utf8'), original)
+        }
+      await checkTexture('bad-table', 'data:image/jpeg;base64,broken!', /embedded PNG/u)
+      await Promise.all(
+        ['png', 'jpeg', 'webp'].map(async (format, at) => {
+          const bytes = samples[at]
+          assert.ok(bytes)
+          // A tiny JPEG's frame header starts after the midpoint. Keep it and cut its last scan.
+          const prefix = `data:image/${format};base64,`,
+            cut = format === 'jpeg' ? bytes.length - 4 : Math.floor(bytes.length / 2)
+          await checkTexture(`paint-${format}`, prefix + bytes.toString('base64'))
+          await checkTexture(
+            `torn-${format}`,
+            prefix + bytes.subarray(0, cut).toString('base64'),
+            /texture|image/iu
+          )
+        })
+      )
+      const [png] = samples,
+        wrongFormat = `data:image/jpeg;base64,${png.toString('base64')}`
+      await checkTexture('wrong-format', wrongFormat, /texture|image/iu)
+      // Seam smoothing must not publish an unreadable map or a success report either.
+      await checkTexture('wrong-format-smooth', wrongFormat, /texture|image/iu, [
+        files.whole,
+        '--smooth-seam'
+      ])
+      assert.deepEqual(await meshesOf([files.rest, rebuilt]), inputs)
+
       // The joined packet replaces a worn layer and leaves its neighbor.
       const slot = {
           geometry: {anchor: 'head', parts: [restPiece], version: 1},
@@ -1535,6 +1703,97 @@ try {
         }
       })
     )
+
+    // An open boundary may only be excused by a whole packet in the same fitted frame.
+    {
+      const remainder = {indices: list('0 2 1'), positions: list('0 0 0 30 0 0 0 30 0'), region: 'bottom'},
+        rebuiltSide = {indices: list('0 1 2'), positions: list('0 0 0 30 0 0 0 0 30'), region: 'side'},
+        original = {
+          indices: list('0 2 1 0 1 3'),
+          positions: list('0 0 0 30 0 0 0 30 0 0 0 30'),
+          region: 'source'
+        },
+        closed = Object.assign({}, original, {indices: list('0 2 1 0 1 3 0 3 2 1 2 3')}),
+        /** @type {(piece: Readonly<{indices: readonly number[], positions: readonly number[], region: string}>, options?: Readonly<{type?: string, anchor?: string | null, fit?: Readonly<{scale: number, turn?: number}>}>) => string} */
+        packet = (piece, {type = 'projectProp', anchor = 'head', fit} = {}) =>
+          JSON.stringify({
+            items: [
+              {
+                geometry: {anchor: anchor ?? undefined, parts: [piece], version: 1},
+                id: 'piece',
+                name: 'Piece',
+                regions: fit === undefined ? undefined : {whole: {fit}},
+                type,
+                visible: true
+              }
+            ],
+            selected: 'piece',
+            version: 1
+          }),
+        /** @type {readonly Readonly<{name: string, bytes: string, status: number}>[]} */
+        variants = [
+          {bytes: packet(original), name: 'matching', status: 0},
+          {
+            bytes: packet(original, {fit: {scale: 100, turn: 0}}),
+            name: 'defaults',
+            status: 0
+          },
+          {bytes: packet(original, {anchor: 'neck_01'}), name: 'anchor', status: 1},
+          {bytes: packet(original, {type: 'projectGarment', anchor: null}), name: 'type', status: 1},
+          {bytes: packet(original, {fit: {scale: 125}}), name: 'fit', status: 1},
+          {bytes: packet(closed), name: 'closed', status: 1}
+        ],
+        /** @type {(name: string) => string} */
+        pathOf = name => `${scratch}/frame-${name}.garment.json`,
+        /** @type {readonly Readonly<{name: string, bytes: string}>[]} */
+        inputs = [
+          {bytes: packet(remainder), name: 'remainder'},
+          {bytes: packet(rebuiltSide), name: 'side'},
+          ...variants
+        ]
+      await Promise.all(
+        inputs.map(async ({name, bytes}) => {
+          await writeFile(pathOf(name), bytes)
+        })
+      )
+      const words = [pathOf('remainder'), 'join', pathOf('side'), 'head', 'Combination'],
+        /** @type {readonly Readonly<{name: string, status: number, outputFile: string, result: ReturnType<typeof run>}>[]} */
+        results = variants.map(({name, status}) => {
+          const outputFile = pathOf(`joined-${name}`)
+          return {name, outputFile, result: run([...words, outputFile, pathOf(name)]), status}
+        }),
+        noOriginal = pathOf('no-original'),
+        noOriginalResult = run([...words, noOriginal])
+      assert.deepEqual(
+        results.map(({result}) => result.status),
+        variants.map(({status}) => status)
+      )
+      await Promise.all(
+        results.map(async ({name, status, outputFile, result}) => {
+          if (status === 0) {
+            assert.match(result.stdout, /"openEdges":\s*4/u)
+            const outputMesh = await meshFrom(await readFile(outputFile, 'utf8'))
+            assert.equal(outputMesh.geometry.parts.length, 2)
+          } else {
+            assert.match(
+              result.stderr,
+              name === 'closed'
+                ? /boundaries do not match/u
+                : /third packet.*same mesh type, joint and rigid fit/iu
+            )
+            await assert.rejects(readFile(outputFile), {code: 'ENOENT'})
+          }
+        })
+      )
+      assert.equal(noOriginalResult.status, 1)
+      assert.match(noOriginalResult.stderr, /boundaries do not match/u)
+      await assert.rejects(readFile(noOriginal), {code: 'ENOENT'})
+      await Promise.all(
+        inputs.map(async ({name, bytes}) => {
+          assert.equal(await readFile(pathOf(name), 'utf8'), bytes)
+        })
+      )
+    }
 
     // Rounding noise: points within 0.01 mm count as one, only where the exact points do not meet.
     {
