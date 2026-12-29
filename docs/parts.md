@@ -67,6 +67,14 @@ A rebuilt triangle that occupies the same three geometric positions as a remaind
 
 Original converter split packets from different sources or masks are also refused. The join report distinguishes matching split tags from unchecked provenance (for example externally rebuilt parts); zero open edges alone cannot demonstrate that every closed component was retained. Compare both sides with the original whole.
 
+### If a returned texture fails
+
+Check the material on the affected region. Leave an optional map empty for an unpainted surface. Otherwise supply an embedded PNG, JPEG or WebP image, or a valid `@map:N` pointing to its zero-based entry in the packet's `maps` array. Clothing and the join command refuse a supplied texture that the material reader would drop.
+
+The join also decodes the first frame of every distinct active map, including maps on the original surface if supplied. It checks the declared format and writes the original encoded bytes unchanged. If it refuses a file, re-export the damaged image and retry with a new destination. A successful decode cannot confirm that the picture is on the intended region.
+
+Painted joins require the development packages installed by `npm ci`, including the optional native binary for your platform. The decoder loads locally when a join has maps. It is outside the browser bundle.
+
 ## Undo
 
 `humanoit_restore_layer` puts back the last replaced layer, with the `version` that the replacement returned, only before any other outfit change. After that, use **Undo** in the editor: one step per import or replacement. A version from before a change is refused, so list the outfit again.

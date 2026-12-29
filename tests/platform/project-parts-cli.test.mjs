@@ -8,6 +8,7 @@ import {normalizeWardrobe} from '../../src/clothing/wardrobe.js'
 import os from 'node:os'
 import {joinParts} from '../../scripts/fit/part-join.ts'
 import {readMesh, startReplacement} from '../../src/clothing/project-parts.ts'
+import sharp from 'sharp'
 import {writeGlb} from '../../src/rig/sparse.js'
 
 const checkout = `${import.meta.dirname}/../..`,
@@ -1402,6 +1403,66 @@ try {
         pieces.map(({region: name}) => joined.regions[name]?.material.color),
         [paint.color, '#123456']
       )
+
+      // A valid header alone does not prove that the paint decodes. The damaged cases keep
+      // the start of a real image and stop before the pixels are complete.
+      const sample = sharp({create: {background: '#123456', channels: 3, height: 4, width: 8}}),
+        samples = await Promise.all([
+          sample.clone().png().toBuffer(),
+          sample.clone().jpeg().toBuffer(),
+          sample.clone().webp().toBuffer()
+        ]),
+        /** @type {(name: string, map: string, reason?: Readonly<RegExp>, options?: readonly string[]) => Promise<void>} */
+        checkTexture = async (name, map, reason, options = []) => {
+          const input = `${scratch}/${name}.garment.json`,
+            destination = `${scratch}/${name}-joined.garment.json`,
+            withTexture = {
+              ...raised,
+              regions: {[region]: {material: {color: '#123456', colorMap: '@map:0'}}}
+            },
+            original = JSON.stringify({items: [withTexture], maps: [map], version: 1})
+          await writeFile(input, original)
+          const result = run([files.rest, 'join', input, 'head', 'Joined', destination, ...options])
+          if (reason) {
+            assert.notEqual(result.status, 0)
+            assert.match(result.stderr, reason)
+            assert.doesNotMatch(result.stderr, /broken!|base64,/u)
+            assert.equal(result.stdout, '')
+            await assert.rejects(readFile(destination), {code: 'ENOENT'})
+          } else {
+            assert.deepEqual([result.status, result.stderr], [0, ''])
+            const reopened = await meshFrom(await readFile(destination, 'utf8'))
+            assert.equal(reopened.regions[region]?.material.colorMap, map)
+            assert.equal(reopened.regions[region].material.color, '#123456')
+            assert.deepEqual(reopened.geometry.parts[0], restPiece)
+          }
+          assert.equal(await readFile(input, 'utf8'), original)
+        }
+      await checkTexture('bad-table', 'data:image/jpeg;base64,broken!', /embedded PNG/u)
+      await Promise.all(
+        ['png', 'jpeg', 'webp'].map(async (format, at) => {
+          const bytes = samples[at]
+          assert.ok(bytes)
+          // A tiny JPEG's frame header starts after the midpoint. Keep it and cut its last scan.
+          const prefix = `data:image/${format};base64,`,
+            cut = format === 'jpeg' ? bytes.length - 4 : Math.floor(bytes.length / 2)
+          await checkTexture(`paint-${format}`, prefix + bytes.toString('base64'))
+          await checkTexture(
+            `torn-${format}`,
+            prefix + bytes.subarray(0, cut).toString('base64'),
+            /texture|image/iu
+          )
+        })
+      )
+      const [png] = samples,
+        wrongFormat = `data:image/jpeg;base64,${png.toString('base64')}`
+      await checkTexture('wrong-format', wrongFormat, /texture|image/iu)
+      // Seam smoothing must not publish an unreadable map or a success report either.
+      await checkTexture('wrong-format-smooth', wrongFormat, /texture|image/iu, [
+        files.whole,
+        '--smooth-seam'
+      ])
+      assert.deepEqual(await meshesOf([files.rest, rebuilt]), inputs)
 
       // The joined packet replaces a worn layer and leaves its neighbor.
       const slot = {
