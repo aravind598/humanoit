@@ -14,6 +14,7 @@ import {
 import {tmpdir} from 'node:os'
 import path from 'node:path'
 import {test} from 'node:test'
+import {inspect, inspectTool} from '../../mcp/parts-addon/inspect.ts'
 import {openWorkFolder, readGlb, writeGlb} from '../../mcp/parts-addon/work-folder.ts'
 import {budget} from '../../scripts/fit/part-budget.ts'
 import {writeGlb as fixtureGlb} from '../../src/rig/sparse.js'
@@ -111,6 +112,79 @@ await test('work-folder boundary refuses unsafe files and publishes only complet
     await assert.rejects(readGlb(grant, 'part.glb'), readError)
     await assert.rejects(writeGlb(grant, 'no.glb', bytes), writeError)
     assert.deepEqual(await readdir(grantPath), ['part.glb'])
+  } finally {
+    await rm(root, {recursive: true, force: false})
+  }
+})
+
+/** @param {number} scale */
+function syntheticPart(scale) {
+  const positions = new Uint8Array(new Float32Array([0, 0, 0, scale, 0, 0, 0, scale, 0]).buffer)
+  return fixtureGlb(
+    {
+      asset: {version: '2.0'},
+      accessors: [{bufferView: 0, componentType: 5126, count: 3, type: 'VEC3'}],
+      bufferViews: [{buffer: 0, byteLength: positions.length}],
+      buffers: [{byteLength: positions.length}],
+      meshes: [{primitives: [{attributes: {POSITION: 0}}]}],
+      nodes: Array.from({length: 5}, () => ({mesh: 0, name: 'PRIVATE_MARKER'})),
+      scene: 0,
+      scenes: [{nodes: [0, 1, 2, 3, 4]}]
+    },
+    positions
+  )
+}
+
+await test('read-only part inspection returns bounded source-bound metadata, not asset contents', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'humanoit-addon-inspect-')),
+    first = syntheticPart(1),
+    changed = syntheticPart(2),
+    abort = new globalThis.AbortController(),
+    grant = await openWorkFolder(root)
+  try {
+    await writeFile(path.join(root, 'part.glb'), first)
+    await writeFile(path.join(root, 'changed.glb'), changed)
+    const report = await inspect(grant, {file: 'part.glb'}, abort.signal)
+    assert.equal(report.count, 10)
+    assert.equal(report.rows.length, 8)
+    assert.equal(report.next, 8)
+    assert.match(report.fingerprint, /^[a-f0-9]{16}$/u)
+    assert.equal(report.units, 'm')
+    assert.equal(inspectTool.annotations.readOnlyHint, true)
+    assert.doesNotMatch(JSON.stringify(report), /PRIVATE_MARKER|part\.glb/u)
+    const page = await inspect(
+      grant,
+      {file: 'part.glb', offset: report.next, expectedFingerprint: report.fingerprint},
+      abort.signal
+    )
+    assert.equal(page.rows.length, 2)
+    assert.equal(page.next, null)
+    const selected = await inspect(
+      grant,
+      {file: 'part.glb', id: 'node:0/primitive:0', expectedFingerprint: report.fingerprint},
+      abort.signal
+    )
+    const selectedRow = selected.rows[0]
+    assert.ok(selectedRow)
+    assert.deepEqual(selectedRow.worldBounds, [
+      [0, 0, 0],
+      [1, 1, 0]
+    ])
+    assert.equal(selectedRow.triangles, 1)
+    assert.match(String(selectedRow.partId), new RegExp(`^p${report.fingerprint}-`, 'u'))
+    /** @type {(input: Readonly<Record<string,unknown>>) => Promise<void>} */
+    const refuse = async input => {
+      await assert.rejects(inspect(grant, input, abort.signal))
+    }
+    await refuse({file: 'changed.glb', id: 'node:0/primitive:0', expectedFingerprint: report.fingerprint})
+    await refuse({file: 'part.glb', id: 'node:99/primitive:0', expectedFingerprint: report.fingerprint})
+    await refuse({file: 'part.glb', offset: 8})
+    await refuse({file: '../part.glb'})
+    await refuse({file: 'part.glb', path: root})
+    abort.abort()
+    await refuse({file: 'part.glb'})
+    assert.deepEqual(new Uint8Array(await readFile(path.join(root, 'part.glb'))), first)
+    assert.deepEqual(new Uint8Array(await readFile(path.join(root, 'changed.glb'))), changed)
   } finally {
     await rm(root, {recursive: true, force: false})
   }
