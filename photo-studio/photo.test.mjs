@@ -114,6 +114,58 @@ await checkLateRelease('renderer.init')
 await checkLateRelease('parseAsync')
 await checkLateRelease('setScene')
 
+await test('lifetime drains cleanup after a callback throws, even with reentrant registration', t => {
+  const owner = lifetime(),
+    failure = new Error('Cleanup failed.')
+  /** @type {string[]} */
+  const calls = []
+  /** @type {unknown[]} */
+  const warnings = []
+  t.mock.method(globalThis.console, 'warn', (/** @type {unknown} */ warning) => {
+    warnings.push(warning)
+  })
+  assert.equal(owner.closed, false)
+  assert.equal(
+    owner.own(() => {
+      calls.push('first')
+    }),
+    true
+  )
+  assert.equal(
+    owner.own(() => {
+      calls.push('throws')
+      throw failure
+    }),
+    true
+  )
+  assert.equal(
+    owner.own(() => {
+      calls.push('reenter')
+      assert.equal(owner.closed, true)
+      assert.equal(
+        owner.own(() => {
+          calls.push('registered while closing')
+        }),
+        false
+      )
+    }),
+    true
+  )
+  owner.close()
+  owner.close()
+  assert.equal(owner.closed, true)
+  assert.deepEqual(calls, ['reenter', 'registered while closing', 'throws', 'first'])
+  assert.deepEqual(warnings, [failure])
+  assert.throws(
+    () =>
+      owner.own(() => {
+        throw failure
+      }),
+    error => error === failure
+  )
+  assert.deepEqual(warnings, [failure])
+})
+
 await test('exclude backdrop and floor, use material eye landmarks, reject empty scenes', () => {
   const root = new Group(),
     /** @type {(name: string, size: readonly [number, number, number], y: number) => void} */
@@ -185,6 +237,39 @@ await test('reject malformed, external and animated snapshots and arbitrary outp
   }
   assert.throws(() => photoRoutes({host: 'localhost', blender: 'relative'}))
 })
+await test('camera contract retains accepted XYZ coordinates and rejects malformed inputs', () => {
+  const position = [-20, 20, 0],
+    target = [-20, 20, 0.01]
+  for (const size of [512, 1024]) {
+    const view = checkCamera({size, position, target})
+    assert.equal(view.position, position)
+    assert.equal(view.target, target)
+    assert.equal(view.size, size)
+  }
+  const sparse = [0, 1, 2]
+  Reflect.deleteProperty(sparse, 1)
+  /** @type {readonly unknown[]} */
+  const invalid = [
+    {...camera, position: sparse},
+    null,
+    undefined,
+    [],
+    '',
+    {},
+    {size: 512, position},
+    {...camera, target: [0, 1, 2.001]},
+    {...camera, position: [0, Number.NaN, 2]},
+    {...camera, position: [0, Number.POSITIVE_INFINITY, 2]},
+    {...camera, position: ['0', 1, 2]},
+    {...camera, position: [0, 20.001, 2]},
+    {...camera, position: [0, 1]},
+    {...camera, target: [0, 1, 2, 3]},
+    {...camera, path: 'out.png'}
+  ]
+  for (const input of invalid) {
+    assert.throws(() => checkCamera(input), /Invalid camera/u)
+  }
+})
 await test('local worker is optional, origin and key bound, serialized and cancellable', async t => {
   const server = createServer()
   t.after(() => {
@@ -247,6 +332,9 @@ await test('local worker is optional, origin and key bound, serialized and cance
   assert.equal(await post(), 403)
   headers.origin = origin
   assert.equal(await post({path: 'render?path=x'}), 404)
+  headers['x-view'] = JSON.stringify({...camera, target: [21, 0, 0]})
+  assert.equal(await post({signal: globalThis.AbortSignal.timeout(1000)}), 400)
+  headers['x-view'] = JSON.stringify(camera)
   assert.equal(await post({body: binary({images: [{uri: 'x'}]}).buffer}), 400)
   assert.equal(await post({body: new ArrayBuffer(2)}), 413)
 
