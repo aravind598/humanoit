@@ -1,10 +1,11 @@
 import {RigidClothingError} from '../clothing/project-geometry.js'
 
 /*
- * Exact messages of the project mesh and shoe readers. Any other error stays general, because it can
- * quote the file. Keep them in step with project-geometry.js and shoe-sections.js.
+ * Exact messages of the project mesh and shoe readers and the surface link check. Any other error stays general, because it can
+ * quote the file. Keep them in step with project-geometry.js, shoe-sections.js and surface-attachment.ts.
  */
 const reasons: ReadonlySet<string> = new Set([
+  'A surface attachment does not match its garment face. Unbind it first.',
   'Choose a supported object joint.',
   'Check the heel span, bottom and taper.',
   'Close the first and last shoe section at the centre.',

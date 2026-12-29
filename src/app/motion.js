@@ -21,6 +21,16 @@ import {voiceLibrary} from './voice-panel.js'
 import {performanceFps,maxPerformanceSeconds} from '../motion/performance-take.js'
 import './motion.css'
 
+/** @type {(motion: unknown) => motion is {stop: (redraw: boolean, cancel: boolean, endImport: boolean) => void}} */
+const canStop = motion => typeof motion === 'object' && motion !== null && 'stop' in motion && typeof motion.stop === 'function'
+/** Setup stops playback, but only a new project ends a pending Library import. @type {(editor: unknown, continuing: unknown, newProject: unknown) => void} */
+export const stopForSetup = (editor, continuing, newProject) => {
+  if (continuing !== true && typeof editor === 'object' && editor !== null && 'motion' in editor && canStop(editor.motion)) {
+    editor.motion.stop(false, false, newProject === true)
+  }
+}
+/** @type {(editor: unknown) => editor is {error: (cause: unknown) => void}} */
+const canReportLibraryError = editor => typeof editor === 'object' && editor !== null && 'error' in editor && typeof editor.error === 'function'
 export function motionPlayback(ctx){
   const sequences=sequenceControls(ctx),paired='creator-sequence'
   const voice=voiceLibrary(ctx)
@@ -218,7 +228,11 @@ export function motionPlayback(ctx){
   }
   // Live samples use the same fitted-face path as saved takes. The
   // capture signal owns the camera and decoder, including pending opens.
+  /** @type {AbortController|null|undefined} */
   let capture
+  // Stop, pose edits and new projects end every earlier Library import. Newer playback
+  // ends only one whose file is already chosen, never an open picker.
+  let importRequest=0,importOwner=0,importStop=0,activeImport=0
   function beginCapture(){
     stop()
     const controller=capture=new AbortController()
@@ -238,7 +252,10 @@ export function motionPlayback(ctx){
       draw()
     }}
   }
-  function stop(redraw=true,cancel=false){
+  function stop(redraw=true,cancel=false,endImport=cancel||!redraw){
+    if (endImport) {
+      importStop = importRequest
+    }
     capture?.abort()
     capture=null
     pause()
@@ -304,7 +321,7 @@ export function motionPlayback(ctx){
     ctx.error(Error(support.reason))
     return false
   }
-  async function start(id=selected,dir=1,seconds=null){
+  async function start(id=selected,dir=1,/** @type {unknown} */ seconds=null,imported=false){
     if(capture||!canPlay(clips[id]))return
     if((id==='Voice'?!voicePage()||!voice.item:id===paired?!sequences.available():!Object.hasOwn(clips,id))||ctx.loading)return
     if(!footMotion(clips[id])&&ctx.s.engine!=='epic')return
@@ -314,6 +331,9 @@ export function motionPlayback(ctx){
     pause()
     cancelAnimationFrame(waiting);waiting=0
     const token=++task
+    if (!imported) {
+      activeImport = 0
+    }
     if(id==='Voice'){
       if(!same)beforeVoice=selected
     }
@@ -433,35 +453,71 @@ export function motionPlayback(ctx){
       else if(!suspended&&forceStill&&!ctx.footLift?.active)ctx.dynamics.enter()
     }
   }
-  let importRequest=0
-  async function addSoma(){
+  // Both Library pickers share ownership, claimed once a usable file is chosen.
+  // SOMA-X also keeps its character, fitted model, loading and Library page checks.
+  function beginLibraryImport(/** @type {boolean} */ libraryOnly=false) {
     const request=++importRequest,token=task,model=ctx.model,state=ctx.s
-    const current=()=>request===importRequest&&task===token&&ctx.model===model&&ctx.s===state&&
-      !ctx.loading&&!capture&&ctx.tab==='Animation'&&ctx.sub==='Library'
+    let claimed=false
+    /** @type {unknown} */
+    const editor = ctx
+    const current=()=>request>importStop&&request>=importOwner&&(!claimed||activeImport===request)&&
+      typeof editor==='object'&&editor!==null&&!capture&&
+      (!libraryOnly||(claimed||task===token)&&'s' in editor&&editor.s===state&&'model' in editor&&editor.model===model&&
+      !('loading' in editor&&Boolean(editor.loading))&&
+      'tab' in editor&&editor.tab==='Animation'&&'sub' in editor&&editor.sub==='Library')
+    /** @type {unknown} */
+    const capturedModel = model
+    const claim = () => {
+      claimed = true
+      importOwner = activeImport = request
+    }
+    return {current, model: capturedModel, claim}
+  }
+  async function addSoma(){
+    const {current, model, claim} = beginLibraryImport(true)
     const file=await readFile('.json')
     if(!file||!current())return
+    claim()
     try{
       const clip=await readSomaMotion(file,current)
       if(!clip||!current())return
+      if (typeof model !== 'object' || model === null || !('rest' in model)) {
+        throw new Error('The character has no fitted rest pose.')
+      }
       clip.bind(ctx.runtime.root,model.rest)
       const id='Local'+(++serial)
       clips[id]={...clip,id,label:file.name}
       ctx.panel(true)
-      await start(id,0,0)
+      await start(id,0,0,true)
     }catch(e){if(current())ctx.error(e)}
   }
   async function addFile(){
-    ++importRequest
-    const file = selectMotionFile(await readFile('.glb,.fbx,.uhmotion'), ctx)
-    if(!file)return
-    pause()
+    const {current, claim} = beginLibraryImport()
     try{
+      /** @type {unknown} */
+      const picked = await readFile('.glb,.fbx,.uhmotion')
+      const file = current() ? selectMotionFile(picked, ctx) : null
+      if (!file) {
+        return
+      }
+      claim()
+      pause()
       const bytes=await file.arrayBuffer()
+      if (!current()) {
+        return
+      }
       const item=/\.uhmotion$/i.test(file.name)?{...openBake(new Uint8Array(bytes),ctx.model,ctx.runtime.root),baked:true,bytes:new Uint8Array(bytes)}:await readMotion(bytes,file.name)
+      if (!current()) {
+        return
+      }
       const id=addClip(item,file.name)
       ctx.panel(true)
-      await start(id,1,0)
-    }catch(e){ctx.error(e)}
+      await start(id,1,0,true)
+    } catch (error) {
+      if (current() && canReportLibraryError(ctx)) {
+        ctx.error(error)
+      }
+    }
   }
   function addClip(item,label){
     const id='Local'+(++serial)
@@ -471,7 +527,8 @@ export function motionPlayback(ctx){
   // Playback also runs without a panel. Build the controls once, on first use.
   let renderPrompts
   function prompts(){
-    renderPrompts??=promptPanel(ctx,{add:addClip,play:id=>start(id,1,0),get task(){return task}})
+    renderPrompts??=promptPanel(ctx,{add:addClip,play:async(/** @type {string} */ id)=>{await start(id,1,0)},
+      get task(){return `${String(task)}:${String(importOwner)}`}})
     return renderPrompts()
   }
   function contacts(){
@@ -816,6 +873,7 @@ export function motionPlayback(ctx){
     if(ctx.s.engine!=='epic'||ctx.tab!==(garmentTest?'Clothing':'Body')||ctx.comparing||ctx.dom.references.active)return
     if(!dynamic){
       if(enabled||loading)stop()
+      activeImport=0
       clothing=garmentTest
       dynamic=true;loading=true;time=at
       syncPanel=paintStrip=()=>{}
@@ -855,7 +913,9 @@ export function motionPlayback(ctx){
       }
       return {routine,backend:baker.stats?.backend,cached:!!baker.stats?.cached}
     }finally{
-      if(review===token)stop(true,true)
+      if (review === token) {
+        stop(true,true,false)
+      }
     }
   }
   function setFullTake(value){

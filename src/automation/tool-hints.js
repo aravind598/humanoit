@@ -13,6 +13,7 @@ export const destructiveTools = {
   humanoit_apply_hairstyle: true,
   humanoit_apply_head_fit: true,
   humanoit_apply_variation: false,
+  humanoit_attach_decoration: true,
   humanoit_bake_garment: true,
   humanoit_cancel_garment_bake: false,
   humanoit_capture_garment_detail: true,
