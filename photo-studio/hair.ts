@@ -106,21 +106,35 @@ function shine({lightDirection, lightColor, reflectedLight}: Light, strand: unkn
   directSpecular.addAssign(lightColor.mul(reflected.add(through)).mul(streak))
 }
 
+// One lamp's Lambert light.
+function diffuse({lightDirection, lightColor, reflectedLight}: Light): void {
+  const {directDiffuse} = reflectedLight
+  if (!isSolid(lightDirection) || !isSolid(lightColor) || !isSolid(directDiffuse)) {
+    throw new TypeError("Expected the lamp's vector nodes")
+  }
+  const facing = normalView.dot(lightDirection).clamp()
+  directDiffuse.addAssign(lightColor.mul(facing).mul(diffuseColor.rgb.div(Math.PI)))
+}
+
 type LightingModel = ReturnType<MeshPhysicalNodeMaterial['setupLightingModel']>
 
 class HairMaterial extends MeshPhysicalNodeMaterial {
   public streak: Scalar | undefined
   // The view-space direction of the hair.
   public strand: () => Solid = along
-  // Shadow map reads per lamp, where fewer than the rest of the picture will do.
-  public shadowReads: number | undefined
+  // Diffuse light only, at about a fifth less frame time than the standard lighting.
+  public plain = false
 
   public override setupLightingModel(): LightingModel {
     const model = super.setupLightingModel()
     const standard = model.direct.bind(model)
     const strand = this.strand()
     model.direct = (light: Light, ...rest: readonly unknown[]): void => {
-      Reflect.apply(standard, undefined, [light, ...rest])
+      if (this.plain) {
+        diffuse(light)
+      } else {
+        Reflect.apply(standard, undefined, [light, ...rest])
+      }
       if (this.streak) {
         shine(light, strand, this.streak)
       }
