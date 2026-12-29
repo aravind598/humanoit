@@ -784,10 +784,7 @@ await test(
       assert.equal(denied.isError, true)
       assert.match(JSON.stringify(denied), /allow project files/u)
       session.setPermission('files', true)
-      const before = await measure(),
-        original = await resume()
-      assert.deepEqual(original.groups, ['Left lock', 'Right lock'])
-      assert.equal(ctx.undo.length, 1)
+      const before = await measure()
       // A read must not discard a pending replacement proposal for this document.
       const pending = await call('humanoit_design_hair', {design: {family: 'bob'}})
       assert.ok(z.object({proposal: z.uuidv4()}).parse(pending.structuredContent).proposal)
@@ -797,7 +794,12 @@ await test(
       assert.equal((await call('humanoit_resume_hair_fit')).isError, true)
       assert.deepEqual(await measure(), before)
       assert.equal(ctx.undo.length, 1)
-      // Emulate reopening the saved state in a new document without retaining the old object identity.
+      // Reopen past the proposal, then isolate revision expiry across a second document switch.
+      state = globalThis.structuredClone(initial)
+      Reflect.set(ctx, 's', state)
+      const original = await resume()
+      assert.deepEqual(original.groups, ['Left lock', 'Right lock'])
+      assert.equal(ctx.undo.length, 1)
       state = globalThis.structuredClone(initial)
       Reflect.set(ctx, 's', state)
       Reflect.set(ctx, 'saveId', 'reopened')
