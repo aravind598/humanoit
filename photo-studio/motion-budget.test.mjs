@@ -234,13 +234,61 @@ function intervals(times) {
   return {counts, gaps: [...gaps, duration - previous]}
 }
 /**
+ * @param {readonly number[]} gaps - Intervals in ms.
+ * @returns {number} Nearest-rank 95th percentile.
+ */
+function slowGap(gaps) {
+  return gaps.toSorted((ms1, ms2) => ms1 - ms2)[Math.ceil(gaps.length * percentile) - 1] ?? duration
+}
+/**
+ * @param {readonly number[]} gaps - Intervals in ms.
+ * @returns {number} Their sum.
+ */
+function total(gaps) {
+  let sum = 0
+  for (const gap of gaps) {
+    sum += gap
+  }
+  return sum
+}
+/**
+ * @param {readonly Frame[]} times - Ordered completions.
+ * @param {readonly number[]} gaps - Interval ending at each completion.
+ * @returns {Map<string, number[]>} Gaps per resolution. The trailing gap has no frame.
+ */
+function byLevel(times, gaps) {
+  /** @type {Map<string, number[]>} */
+  const levels = new Map()
+  for (const [index, {level}] of times.entries()) {
+    const [side = level] = /\d+ px/u.exec(level) ?? []
+    levels.set(side, [...(levels.get(side) ?? []), gaps[index] ?? 0])
+  }
+  return levels
+}
+/**
+ * @param {readonly Frame[]} times - Ordered completions.
+ * @param {readonly number[]} gaps - Interval ending at each completion.
+ * @returns {{msByLevel:Record<string, number>, p95ByLevel:Record<string, number>}} Time and pacing per resolution.
+ */
+function levelStats(times, gaps) {
+  /** @type {Record<string, number>} */
+  const msByLevel = {}
+  /** @type {Record<string, number>} */
+  const p95ByLevel = {}
+  for (const [side, own] of byLevel(times, gaps)) {
+    msByLevel[side] = total(own)
+    p95ByLevel[side] = slowGap(own)
+  }
+  return {msByLevel, p95ByLevel}
+}
+/**
  * @param {readonly Frame[]} times - Queue completions in ms since warm-up ended.
  * @param {30 | 60} target - Requested FPS.
- * @returns {{fps:number, slowest:number, p95:number, misses:number, missesAtFloor:number, pass:boolean}} Wall pacing.
+ * @returns {{fps:number, slowest:number, p95:number, misses:number, missesAtFloor:number, msByLevel:Record<string, number>, p95ByLevel:Record<string, number>, pass:boolean}} Wall pacing.
  */
 function pacing(times, target) {
   const {counts, gaps} = intervals(times)
-  const p95 = gaps.toSorted((ms1, ms2) => ms1 - ms2)[Math.ceil(gaps.length * percentile) - 1] ?? duration
+  const p95 = slowGap(gaps)
   const fps = times.length / seconds
   const slowest = Math.min(...counts)
   const deadline = second / target
@@ -249,7 +297,8 @@ function pacing(times, target) {
     ({level}, index) => level.includes(' 80 px') && (gaps[index] ?? 0) > deadline
   ).length
   const pass = fps >= target && slowest >= target && p95 <= deadline
-  return {fps, misses, missesAtFloor, p95, pass, slowest}
+  const {msByLevel, p95ByLevel} = levelStats(times, gaps)
+  return {fps, misses, missesAtFloor, msByLevel, p95, p95ByLevel, pass, slowest}
 }
 
 const interval = 20
@@ -269,6 +318,40 @@ await test('attribute late frames only to their completion resolution', () => {
   const floor = {level: 'Tracing 80 px', time: second}
   const above = {level: 'Tracing 180 px', time: second + slow}
   assert.equal(pacing([floor, above], 30).missesAtFloor, 1)
+})
+await test('report time and p95 at each resolution, whatever the work level', () => {
+  const frames = [
+    {level: 'Tracing · 80 px · 6× work', time: second},
+    {level: 'Tracing · 80 px · 7× work', time: second + slow},
+    {level: 'Tracing · 192 px · 6× work', time: second + slow + interval}
+  ]
+  const {msByLevel, p95ByLevel} = pacing(frames, 30)
+  assert.deepEqual(msByLevel, {'192 px': interval, '80 px': second + slow})
+  assert.deepEqual(p95ByLevel, {'192 px': interval, '80 px': second})
+})
+/**
+ * @param {string} mode - Motion target shown by the viewer's control.
+ * @param {readonly Frame[]} times - Timed frames.
+ * @returns {void} Throws unless Maximum was timed at its full path budget.
+ */
+function assertMaximum(mode, times) {
+  assert.equal(mode, 'max')
+  assert.ok(times.length > 0)
+  assert.ok(times.every(({level}) => level.includes(' 8×')))
+}
+await test('a Maximum run needs timed frames that all use its full path budget', () => {
+  const full = {level: 'Tracing · 512 px · 8× work', time: second}
+  const lower = {level: 'Tracing · 512 px · 7× work', time: second}
+  assertMaximum('max', [full])
+  assert.throws(() => {
+    assertMaximum('30', [full])
+  })
+  assert.throws(() => {
+    assertMaximum('max', [])
+  })
+  assert.throws(() => {
+    assertMaximum('max', [full, lower])
+  })
 })
 const missing = 404
 const contentType = 'text/html'
@@ -306,18 +389,45 @@ async function pages(origin) {
   return respond
 }
 
-/** @param {Readonly<Pick<import('playwright-core').Page,'frameLocator'|'locator'>> & {readonly mouse: Pick<import('playwright-core').Mouse,'down'|'up'>}} page - Orbit controls. */
+/** @param {Readonly<Pick<import('playwright-core').Page,'evaluate'|'frameLocator'|'locator'>> & {readonly mouse: Pick<import('playwright-core').Mouse,'down'|'up'>}} page - Orbit controls. */
 async function drag(page) {
   const viewer = page.frameLocator('#prepared')
   // The 512 px default caps motion at 512; --large lets it climb to the 640 px limit (#121).
   if (argv.includes('--large')) {
     await viewer.locator('#size').selectOption('1024')
   }
+  // Hover waits until the fixture names the frame. Run options set before that are lost.
   await viewer.locator('canvas').hover()
+  // Maximum does not adapt, so it is timed in its own run and never scored.
+  if (argv.includes('--max')) {
+    await page.evaluate(() => {
+      const host = globalThis.document.querySelector('#prepared')
+      if (host instanceof globalThis.HTMLElement) {
+        host.dataset.timed = 'max'
+      }
+    })
+  }
   await page.mouse.down()
   await page.locator('#release').waitFor({state: 'attached'})
   await page.mouse.up()
   await page.locator('#finished').waitFor({state: 'attached'})
+}
+/**
+ * @param {Readonly<Pick<import('playwright-core').Page,'frameLocator'|'title'>>} page - Finished run.
+ * @param {string} version - Browser version.
+ * @param {readonly Frame[]} times - Timed frames.
+ * @returns {Promise<void>} Print the result, then judge it by the target the control shows.
+ */
+async function report(page, version, times) {
+  const result = pacing(times, 30)
+  const mode = await page.frameLocator('#finished').locator('#targetRate').inputValue()
+  stdout.write(`${version} ${mode} ${await page.title()} ${JSON.stringify(result)}\n`)
+  // Maximum does not adapt, so its pacing is reported and never scored.
+  if (argv.includes('--max')) {
+    assertMaximum(mode, times)
+  } else {
+    assert.ok(result.pass)
+  }
 }
 /**
  * @param {string} origin - Loopback address, so a new port gives a new session.
@@ -342,9 +452,7 @@ async function orbit(origin) {
       }
       return offsets
     })
-    const result = pacing(times, 30)
-    stdout.write(`${browser.version()} ${await page.title()} ${JSON.stringify(result)}\n`)
-    assert.ok(result.pass)
+    await report(page, browser.version(), times)
   }
   try {
     await measure()
@@ -357,5 +465,65 @@ if (argv.includes('--orbit')) {
   await test('WebGPU camera orbit across a restart and port change', async () => {
     await orbit('http://127.0.0.1:5952')
     await orbit('http://127.0.0.1:5953')
+  })
+}
+/**
+ * @param {Readonly<Pick<import('playwright-core').Frame,'evaluate'>>} frame - Viewer frame.
+ * @returns {Promise<void>} Destroy the device the viewer draws with.
+ */
+async function destroyDevice(frame) {
+  // The canvas context hands back the device the viewer configured it with.
+  const destroyed = await frame.evaluate(() => {
+    const canvas = globalThis.document.querySelector('canvas')
+    const context = canvas instanceof globalThis.HTMLCanvasElement && canvas.getContext('webgpu')
+    if (!(context instanceof globalThis.GPUCanvasContext)) {
+      return false
+    }
+    const configuration = context.getConfiguration()
+    if (!configuration) {
+      return false
+    }
+    configuration.device.destroy()
+    return true
+  })
+  assert.ok(destroyed)
+}
+/**
+ * @param {Readonly<Pick<import('playwright-core').Page,'frame'|'frameLocator'|'locator'>>} page - Loaded preview.
+ * @param {string} origin - Loopback address.
+ * @returns {Promise<void>} Lose the device and check what the user sees.
+ */
+async function expectLoss(page, origin) {
+  // Advanced RT is on and settled, with its controls showing.
+  await page.locator('#prepared').waitFor({state: 'attached'})
+  const viewer = page.frameLocator('#prepared')
+  await viewer.locator('#controls').waitFor()
+  const frame = page.frame({url: `${origin}/__photo/`})
+  assert.ok(frame)
+  await destroyDevice(frame)
+  await viewer.locator('#motionStatus').filter({hasText: 'WebGPU disconnected'}).waitFor()
+  await viewer.locator('#controls').waitFor({state: 'hidden'})
+}
+/**
+ * @param {string} origin - Loopback address.
+ * @returns {Promise<void>} Run the device-loss check in an isolated browser.
+ */
+async function deviceLoss(origin) {
+  const {chromium} = await import('playwright-core')
+  const respond = await pages(origin)
+  const browser = await chromium.launch({channel: 'msedge'})
+  try {
+    const page = await browser.newPage({serviceWorkers: 'block'})
+    page.setDefaultTimeout(60 * second)
+    await page.route('**/*', respond)
+    await page.goto(origin)
+    await expectLoss(page, origin)
+  } finally {
+    await browser.close()
+  }
+}
+if (argv.includes('--device-loss')) {
+  await test('a destroyed GPU device shows the message and hides the controls', async () => {
+    await deviceLoss('http://127.0.0.1:5952')
   })
 }

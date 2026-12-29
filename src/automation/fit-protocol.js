@@ -14,7 +14,7 @@ const gaps=z.strictObject({rmsMm:distance,p95Mm:distance,maxMm:distance,over5mm:
 
 export const commands={
   humanoit_fit_mesh:{
-    description:'Fit an OBJ or GLB in the Projects folder without changing the character. Requires control and file access. For a head alone see humanoit://face. Compare an existing proxy before regeneration (humanoit://fitting). Use combined for a whole character, body for a headless scan. Axis and OBJ units default to auto. Turn is in degrees. Review preflight selection, source/working counts, limitations, RMS and unsigned gaps in mm. The gaps field measures fit to scan. For combined meshes, reverseGaps samples up to 8192 working scan vertices against the fit to flag missed surfaces. Check alignment and limbs before humanoit_apply_fit with the latest fitId.',
+    description:'Fit an OBJ or GLB in the Projects folder without changing the character. Requires control and file access. For a head alone see humanoit://face. Compare an existing proxy before regeneration (humanoit://fitting). Use combined for a whole character, body for a headless scan. Axis and OBJ units default to auto. Turn is in degrees. Review preflight selection, source/working counts, limitations, RMS and unsigned gaps in mm. The gaps field measures fit to scan. For combined meshes, reverseGaps samples up to 8192 working scan vertices against the fit to flag missed surfaces. coverageWarnings, when present, names fitted regions that leave combined scan surface more than 20 mm outside; hair, clothing, a stand or inner surfaces can also cause this. Check alignment and limbs before humanoit_apply_fit with the latest fitId.',
     inputSchema:z.strictObject({
       file:z.string().max(255).refine(validAsset).describe('OBJ or GLB filename in the Projects folder.'),
       axis:z.enum(['auto',...axis.options]).optional(),
@@ -30,6 +30,7 @@ export const commands={
       initialRmsMm:distance,fittedRmsMm:distance,finalRmsMm:distance,
       keypointCount:count.positive().max(102).optional(),pinRmsMm:distance.optional(),
       gaps,reverseGaps:gaps.extend({samples:count.positive().max(8192)}).optional(),
+      coverageWarnings:z.array(z.string().min(1).max(120)).min(1).max(8).optional(),
       preflight:z.strictObject({
         surfaceCount:count.positive().optional(),materialCount:count.optional(),skinnedSurfaces:count.optional(),
         morphedSurfaces:count.optional(),selectedMorphTargets:count.optional(),selectedSkinJoints:count.optional(),

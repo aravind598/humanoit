@@ -114,6 +114,12 @@ class Orbit {
     control.value = mode
     control.dispatchEvent(new globalThis.Event('change'))
   }
+  #timed(): '30' | 'max' {
+    if (this.#frame.dataset.timed === 'max') {
+      return 'max'
+    }
+    return '30'
+  }
   // Exercise compact and desktop resets before starting the timed orbit.
   #sample(level: string): void {
     if (this.#phase === 'max' && level.includes('256 px') && level.includes('8×')) {
@@ -121,7 +127,7 @@ class Orbit {
       this.#select('60')
     } else if (this.#phase === 'fast' && level.includes('128 px')) {
       this.#frame.width = '100%'
-      this.#select('30')
+      this.#select(this.#timed())
       this.#phase = 'moving'
       this.#start = globalThis.performance.now()
     } else if (this.#phase === 'moving') {

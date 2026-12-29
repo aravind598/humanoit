@@ -1,4 +1,5 @@
-import {missedScan} from '../../src/conform/custom/missed-scan.ts'
+import {BoxGeometry} from 'three'
+import {missedScan, withoutStand} from '../../src/conform/custom/missed-scan.ts'
 
 /*
  * A finger is a closed tube along x, in centimetres. The short template lies inside the longer scan, as in
@@ -68,6 +69,32 @@ const digit = {around: 12, length: 6, longer: 7.5, radius: 0.8, rings: 24, wide:
   )
 }
 
+// A scan in pieces pulls the same points as a whole one: a finger whose tip is cut off, and one of loose triangles.
+// The cut finger covers more of the template than the tip does, so the tip looks like a prop beside it.
+{
+  const finger = tube(digit.longer, digit.radius),
+    pulled = (/** @type {unknown} */ scan) =>
+      String([...new Set(rowsFor(scan).map(([vertex = 0]) => vertex))].toSorted((one, other) => one - other)),
+    /** @type {(pieceOf: (face: number) => number) => {positions: Float32Array, triangles: Uint32Array}} */
+    apart = pieceOf => {
+      // Every triangle gets its own corners, moved 0.02 mm per piece: only those of one piece weld again.
+      const positions = Array.from(finger.triangles).flatMap((vertex, corner) => {
+        const [x = 0, y = 0, z = 0] = finger.positions.subarray(3 * vertex, 3 * vertex + 3)
+        return [x, y, z + 0.002 * pieceOf(Math.floor(corner / 3))]
+      })
+      return {
+        positions: Float32Array.from(positions),
+        triangles: Uint32Array.from(finger.triangles, (_vertex, corner) => corner)
+      }
+    },
+    isTip = (/** @type {number} */ face) =>
+      finger.triangles
+        .subarray(3 * face, 3 * face + 3)
+        .every(vertex => (finger.positions[3 * vertex] ?? 0) > digit.length)
+  check(pulled(apart(face => (isTip(face) ? 1 : 0))) === pulled(finger), 'A split scan must pull as a whole.')
+  check(pulled(apart(face => face % 7)) === pulled(finger), 'A scan of loose pieces must pull as a whole.')
+}
+
 // The same surface, or one closer than 1 mm, adds nothing: a body that already fits keeps its result.
 check(rowsFor(template).length === 0, 'A covered scan must add no rows.')
 check(
@@ -120,8 +147,8 @@ const foot = {
     reach: 10,
     spacing: 2
   },
-  /** @type {(aside: number) => {positions: Float32Array, triangles: Uint32Array}} */
-  footAt = aside => {
+  /** @type {(aside: number, spacing?: number) => {positions: Float32Array, triangles: Uint32Array}} */
+  footAt = (aside, spacing = foot.spacing) => {
     /** @type {number[]} */
     const positions = [],
       /** @type {number[]} */
@@ -130,8 +157,8 @@ const foot = {
       const first = positions.length / 3,
         shape =
           part === 0
-            ? tube(foot.reach - 1, 3, aside + 2 * foot.spacing)
-            : tube(4, digit.radius, aside + (part - 1) * foot.spacing)
+            ? tube(foot.reach - 1, 3, aside + 2 * spacing)
+            : tube(4, digit.radius, aside + (part - 1) * spacing)
       for (const [index, value] of shape.positions.entries()) {
         positions.push(part > 0 && index % 3 === 0 ? value + foot.reach : value)
       }
@@ -141,13 +168,14 @@ const foot = {
     }
     return {positions: Float32Array.from(positions), triangles: Uint32Array.from(triangles)}
   },
-  /** @type {(aside: number) => readonly (readonly number[])[]} */
-  toeMoves = aside => {
+  /** @type {(aside: number, spacing?: number) => Readonly<{moves: readonly (readonly number[])[], strengths: readonly number[]}>} */
+  footRows = (aside, spacing) => {
     const own = footAt(0),
       count = own.positions.length / 3,
       each = count / foot.bones.length,
       /** @type {number[][]} */
       moves = foot.bones.map(() => []),
+      strengths = foot.bones.map(() => 0),
       body = {
         jointIds: Uint16Array.from({length: count}, (_value, vertex) => Math.floor(vertex / each)),
         jointNames: foot.bones,
@@ -157,19 +185,23 @@ const foot = {
         weights: new Float32Array(count).fill(1)
       },
       facing = Float32Array.from({length: 3 * count}, (_value, index) => normals[index % (3 * each)] ?? 0),
-      cover = missedScan(body, {flip: false, target: footAt(aside), weld: true}, () => 1, names, 1)
+      cover = missedScan(body, {flip: false, target: footAt(aside, spacing), weld: true}, () => 1, names, 1)
     cover(
       own.positions,
       facing,
       0.4,
       150,
       15,
-      (/** @type {readonly number[]} */ ...[vertex = 0, , y = 0]) => {
-        moves[Math.floor(vertex / each)]?.push(y - (own.positions[3 * vertex + 1] ?? 0))
+      (/** @type {readonly number[]} */ ...[vertex = 0, , y = 0, , strength = 0]) => {
+        const part = Math.floor(vertex / each)
+        moves[part]?.push(y - (own.positions[3 * vertex + 1] ?? 0))
+        strengths[part] = strength
       }
     )
-    return moves.slice(1)
-  }
+    return {moves, strengths}
+  },
+  /** @type {(aside: number) => readonly (readonly number[])[]} */
+  toeMoves = aside => footRows(aside).moves.slice(1)
 check(
   toeMoves(foot.spacing).every(
     moves => moves.length > 0 && moves.every(move => Math.abs(move - foot.spacing) < 0.5)
@@ -180,3 +212,69 @@ check(
   toeMoves(0).every(moves => moves.length === 0),
   'The toes of a foot in place must stay alone.'
 )
+
+// The large sole must not drag the small toes along.
+{
+  const [sole = 0, ...toes] = footRows(foot.spacing / 4).strengths
+  check(sole > 0 && toes.every(toe => toe > 4 * sole), 'Toes must pull more than the sole.')
+}
+{
+  const [sole = 0, ...toes] = footRows(0.3).strengths
+  check(
+    sole > 0 && toes.every(toe => toe === sole),
+    'Toes that start in place must pull no more than the sole.'
+  )
+}
+// Toes spread this wide stand for a plinth or floor in the outline: such a foot keeps the plain fit.
+check(
+  footRows(0, 1.6 * foot.spacing).moves.every(moves => moves.length === 0),
+  'A foot without a clean outline must stay alone.'
+)
+
+// Only what the scan stands on is left out, at any scan size: never the feet, and never a step or stool beside them.
+{
+  /** @type {(boxes: readonly (readonly number[])[], scale?: number) => {positions: Float32Array, triangles: Uint32Array}} */
+  const scanOf = (boxes, scale = 1) => {
+      /** @type {number[]} */
+      const positions = [],
+        /** @type {number[]} */
+        triangles = []
+      for (const [width, height, depth, x = 0, bottom = 0, z = 0] of boxes) {
+        const box = new BoxGeometry(width, height, depth).translate(x, bottom + (height ?? 0) / 2, z),
+          first = positions.length / 3
+        positions.push(...Array.from(box.getAttribute('position').array, value => value * scale))
+        triangles.push(...Array.from(box.index?.array ?? [], id => id + first))
+      }
+      return {positions: Float32Array.from(positions), triangles: Uint32Array.from(triangles)}
+    },
+    // Two legs and a trunk with the soles at zero, so on a plinth they touch its top.
+    body = [
+      [10, 80, 26, -12],
+      [10, 80, 26, 12],
+      [40, 95, 20, 0, 80]
+    ],
+    plinth = [60, 4, 60, 0, -4]
+  for (const scale of [0.2, 1, 2]) {
+    const alone = scanOf(body, scale),
+      standing = scanOf([...body, plinth], scale),
+      ids = [...alone.triangles],
+      soles = ids.filter((_id, index) => {
+        const first = index - (index % 3)
+        return ids.slice(first, first + 3).some(id => (alone.positions[3 * id + 1] ?? 0) > 0)
+      })
+    check(withoutStand(alone, false) === alone, 'A scan without a plinth must stay as it is.')
+    check(
+      String(withoutStand(standing, false).triangles) === String(soles),
+      'A plinth must be left out up to its top and no higher.'
+    )
+    check(
+      String(withoutStand({...standing, triangles: standing.triangles.toReversed()}, true).triangles) ===
+        String(soles.toReversed()),
+      'A plinth must be left out of a scan that faces inward.'
+    )
+    for (const height of [6, 40]) {
+      const beside = scanOf([...body, [40, height, 40, 45]], scale)
+      check(withoutStand(beside, false) === beside, 'A step or stool beside the feet must take nothing away.')
+    }
+  }
+}

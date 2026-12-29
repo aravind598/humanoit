@@ -16,7 +16,9 @@ function harness(t){
   const main=body(),other=body(),prop=body()
   prop.mesh.layers.enable(2)
   const trace=[]
-  let target=null,fail=false
+  /** @type {{isXRRenderTarget?:boolean,samples:number,texture:{internalFormat:string|null}}|null} */
+  let target=null
+  let samples=0,fail=false
   const renderer={
     getContext:()=>({getExtension:()=>null}),extensions:{has:()=>true},getPixelRatio:()=>1,
     transmissionResolutionScale:1,domElement:{width:800,height:600},capabilities:{maxTextureSize:4096},
@@ -33,10 +35,12 @@ function harness(t){
         return
       }
       if(!pipeline.capture){
-        if(target?.isXRRenderTarget)assert.equal(target.samples,0)
+        samples=target?.samples??0
+        if(target?.isXRRenderTarget===true){assert.deepEqual([samples,target.texture.internalFormat],[4,'RGBA8'])}
         trace.push('scene')
         return
       }
+      assert.equal(target?.samples,samples)
       trace.push('skin')
       pipeline.capture.prepare(scene,main,other)
       assert.equal(prop.mesh.layers.mask,0)

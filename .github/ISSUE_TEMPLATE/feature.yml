@@ -19,8 +19,42 @@ body:
       description: Give acceptance criteria, a verification method or measurable outcome for each goal, affected users or contracts, compatibility expectations and what is out of scope.
     validations:
       required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      description: Scheduling urgency (see AGENTS.md, Issues and pull requests). Triagers add the matching priority label.
+      options:
+        - P0
+        - P1
+        - P2
+        - P3
+        - P4
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      description: Observed impact, independent of scheduling urgency. Choose unverified when impact is not established, or not applicable for non-defects.
+      options:
+        - Critical
+        - High
+        - Medium
+        - Low
+        - Unverified
+        - Not applicable (not a defect)
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Why these ratings, and what is blocked?
+      description: Give concise evidence, affected users or workflow, and blocked issue IDs or steps (or none known). Identify any unverified assumptions.
+    validations:
+      required: true
   - type: input
     id: related
     attributes:
       label: Related issues or evidence
-      description: Link related discussions or safe examples. For workflow improvements link the original PR, prior lesson and sanitized evidence. For large tasks, see AGENTS.md (Epics and independent slices).
+      description: Link related discussions or safe examples. For workflow improvements link the original PR, prior lesson and sanitized evidence. For large tasks, see AGENTS.md (Claiming and sizing work).

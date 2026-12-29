@@ -23,10 +23,12 @@ test('MCP skips occupied ports without contacting the other application',async t
 })
 
 test('the MCP input schema and static site only accept known WebSocket ports',async()=>{
+  // The first three keep their order, so existing pairings and the default stay as they were.
+  assert.deepEqual(mcpPorts,[5867,15867,25867,16867,17867,18867,19867,20867,21867,22867,23867,24867,26867])
   const code=crypto.randomUUID()
   const csp=await readFile('deploy/web.mjs','utf8')
   assert.deepEqual([...csp.matchAll(/ws:\/\/127\.0\.0\.1:(\d+)/g)].map(m=>Number(m[1])),mcpPorts)
   pairInput.parse({code})
   for(const port of mcpPorts)pairInput.parse({code,port})
-  for(const port of [80,5868,'5867',0,65536])assert.equal(pairInput.safeParse({code,port}).success,false)
+  for(const port of [80,5868,16868,27867,'5867',0,65536]){assert.equal(pairInput.safeParse({code,port}).success,false)}
 })

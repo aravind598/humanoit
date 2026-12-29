@@ -345,20 +345,20 @@ for (const {tooLong, tooMany} of [fixture.limits]) {
 }
 assert.equal(JSON.stringify(start), stored)
 
-// Without a usable row nothing is measured. A row's report stands in for another inspector's.
 for (const row of fixture.refused) {
   const {id: part = id, patch, reason, report} = row,
-    request = {bytes: model(patch), id: part, inspect: inspectGLB},
     unknown = {unknown: reason},
     values = {counts: unknown, material: unknown, outline: unknown, samples: unknown, worldBounds: unknown},
     wanted = Object.assign(values, {id: part, version: 1})
   if (report) {
     Object.assign(report, {rows: [{id: part}]})
   }
+  /** @type {Parameters<typeof measurePart>[0]['inspect']} Refusal needs deliberately unusable reports. */
+  let inspect = inspectGLB
   if ('report' in row) {
-    request.inspect = () => report
+    inspect = () => report
   }
-  assert.deepEqual(measurePart(request), wanted, reason)
+  assert.deepEqual(measurePart({bytes: model(patch), id: part, inspect}), wanted, reason)
 }
 
 // Nothing is changed, and invalid requests or a failing inspector throw.
@@ -489,3 +489,219 @@ assert.throws(() => measurePart({bytes: source, id, inspect: broken}), /inspecto
     assert.deepEqual(result, Object.assign(globalThis.structuredClone(command.success), {stdout}))
   })
 }
+
+// Shared position and UV storage does not make the other primitive part of this surface.
+/** @typedef {Readonly<{data: Chunk, type: string, componentType: number, count: number}>} SharedAccessor */
+/**
+ * @param {readonly number[]} values - Values in one accessor.
+ * @param {'VEC2' | 'VEC3' | 'SCALAR'} type - GLB accessor shape.
+ * @returns {SharedAccessor}
+ */
+function sharedAccessor(values, type) {
+  const lanes = {SCALAR: 1, VEC2: 2, VEC3: 3}[type]
+  return {
+    data: new Uint8Array((type === 'SCALAR' ? new Uint32Array(values) : new Float32Array(values)).buffer),
+    type,
+    componentType: type === 'SCALAR' ? 5125 : 5126,
+    count: values.length / lanes
+  }
+}
+
+/** @param {Readonly<{shift?: number, uvShift?: number, separate?: boolean, reflected?: boolean, moved?: boolean, invalid?: boolean}>} options */
+function sharedMesh({
+  shift = 0,
+  uvShift = 0,
+  separate = false,
+  reflected = false,
+  moved = false,
+  invalid = false
+} = {}) {
+  const extent = 1 / 32
+  /** @param {number} x - Horizontal world offset, metres. */
+  const square = x => [x, 0, 0, x + extent, 0, 0, x + extent, extent, 0, x, extent, 0]
+  const first = square(moved ? extent : 0),
+    second = square(1 / 16 + shift),
+    uv = [0.25, 0.25, 0.75, 0.25, 0.75, 0.75, 0.25, 0.75],
+    firstUV = uv.map((value, lane) => value - (moved && lane % 2 === 0 ? 0.125 : 0)),
+    secondUV = uv.map((value, lane) => value - (lane % 2 === 0 ? uvShift : 0)),
+    triangle = [0, 1, 2, 0, 2, 3],
+    firstIndices = invalid ? triangle.with(5, 99) : triangle,
+    /** @type {readonly SharedAccessor[]} */
+    coordinates = separate
+      ? [
+          sharedAccessor(first, 'VEC3'),
+          sharedAccessor(firstUV, 'VEC2'),
+          sharedAccessor(second, 'VEC3'),
+          sharedAccessor(secondUV, 'VEC2')
+        ]
+      : [sharedAccessor([...first, ...second], 'VEC3'), sharedAccessor([...firstUV, ...secondUV], 'VEC2')],
+    attributes = separate ? {POSITION: 2, TEXCOORD_0: 3} : {POSITION: 0, TEXCOORD_0: 1},
+    cornerAccessor = coordinates.length,
+    /** @type {readonly SharedAccessor[]} */
+    parts = [
+      ...coordinates,
+      sharedAccessor(firstIndices, 'SCALAR'),
+      sharedAccessor(
+        triangle.map(value => value + (separate ? 0 : 4)),
+        'SCALAR'
+      )
+    ]
+  let offset = 0
+  const bufferViews = parts.map(({data}) => {
+      const view = {buffer: 0, byteOffset: offset, byteLength: data.length}
+      offset += data.length
+      return view
+    }),
+    bytes = new Uint8Array(bytesOf(parts.map(({data}) => data)))
+  return writeGlb(
+    {
+      asset: {version: '2.0'},
+      accessors: parts.map(({type, componentType, count}, bufferView) => ({
+        type,
+        componentType,
+        count,
+        bufferView
+      })),
+      buffers: [{byteLength: bytes.length}],
+      bufferViews,
+      materials: [{}, {}],
+      meshes: [
+        {
+          primitives: [
+            {attributes: {POSITION: 0, TEXCOORD_0: 1}, indices: cornerAccessor, material: 0},
+            {attributes, indices: cornerAccessor + 1, material: 1}
+          ]
+        }
+      ],
+      nodes: [{mesh: 0, scale: [reflected ? -1 : 1, 1, 1]}]
+    },
+    bytes
+  )
+}
+
+/** @param {Readonly<ArrayLike<number> & {byteLength: number}>} bytes */
+function measureShared(bytes, component = id) {
+  return measurePart({bytes, id: component, inspect: inspectGLB})
+}
+
+const selectedRow = z.object({
+  rows: z.array(
+    z.object({
+      worldBounds: z.array(z.array(z.number())),
+      region: z.object({vertices: z.number()}),
+      vertices: z.number()
+    })
+  )
+})
+for (const separate of [false, true]) {
+  const approved = sharedMesh({separate}),
+    candidate = sharedMesh({separate, shift: 0.25, uvShift: 0.125}),
+    before = candidate.slice(),
+    report = selectedRow.parse(
+      inspectGLB(candidate, {
+        id,
+        region: [
+          [0.062, 0, -0.001],
+          [0.4, 0.04, 0.001]
+        ]
+      })
+    ),
+    change = compareParts(measureShared(approved), measureShared(candidate))
+  assert.deepEqual(report.rows.at(0)?.worldBounds, [
+    [0, 0, 0],
+    [1 / 32, 1 / 32, 0]
+  ])
+  assert.equal(report.rows.at(0)?.region.vertices, 0)
+  assert.equal(report.rows.at(0)?.vertices, separate ? 4 : 8)
+  assert.deepEqual(change.scaleRatio, [1, 1, 1])
+  assert.deepEqual(change.displacement, {maximum: 0, rms: 0, vertices: 4})
+  assert.deepEqual(change.attributes?.TEXCOORD_0, {maximum: 0, rms: 0, vertices: 4})
+  assert.deepEqual(candidate, before)
+}
+
+const shifted = compareParts(measureShared(sharedMesh()), measureShared(sharedMesh({moved: true})))
+assert.deepEqual(shifted.displacement, {maximum: 1 / 32, rms: 1 / 32, vertices: 4})
+assert.deepEqual(shifted.attributes?.TEXCOORD_0, {maximum: 0.125, rms: 0.125, vertices: 4})
+const otherId = 'node:0/primitive:1',
+  otherChange = compareParts(
+    measureShared(sharedMesh(), otherId),
+    measureShared(sharedMesh({moved: true}), otherId)
+  )
+assert.deepEqual(otherChange.displacement, {maximum: 0, rms: 0, vertices: 4})
+assert.deepEqual(otherChange.attributes?.TEXCOORD_0, {maximum: 0, rms: 0, vertices: 4})
+const reflected = compareParts(
+  measureShared(sharedMesh({reflected: true})),
+  measureShared(sharedMesh({reflected: true, shift: 0.25}))
+)
+assert.deepEqual(reflected.scaleRatio, [1, 1, 1])
+assert.deepEqual(reflected.displacement, {maximum: 0, rms: 0, vertices: 4})
+const sequential = side({remove: {indices: true}})
+assert.deepEqual(compareParts(sequential, sequential).displacement, {maximum: 0, rms: 0, vertices: 3})
+const invalidShared = measureShared(sharedMesh({invalid: true}))
+assert.equal(
+  compareParts(invalidShared, invalidShared).unknown.displacement,
+  'Face correspondence is invalid.'
+)
+assert.equal(
+  compareParts(measureShared(sharedMesh()), measureShared(sharedMesh({separate: true}))).unknown.displacement,
+  'Vertex correspondence changed.'
+)
+
+const cliReference = sharedMesh(),
+  cliCandidate = sharedMesh({shift: 0.25, uvShift: 0.125}),
+  cliRegion = [
+    [0.062, 0, -0.001],
+    [0.4, 0.04, 0.001]
+  ],
+  selectedPoints = z.object({
+    rows: z.array(
+      z.object({
+        landmarks: z.array(z.array(z.number())),
+        nearest: z.object({indices: z.array(z.number())})
+      })
+    )
+  }),
+  neighbor = selectedPoints
+    .parse(
+      inspectGLB(cliReference, {
+        id: otherId,
+        vertices: [4, 5],
+        point: [1 / 16, 0, 0]
+      })
+    )
+    .rows.at(0)
+assert.deepEqual(neighbor?.landmarks, [
+  [1 / 16, 0, 0],
+  [3 / 32, 0, 0]
+])
+assert.deepEqual(neighbor.nearest.indices, [4, 5, 6])
+run(
+  ['scripts/inspect-glb.mjs', JSON.stringify({id, region: cliRegion})],
+  [cliCandidate],
+  ({status, stderr, stdout}) => {
+    assert.equal(status, 0, stderr)
+    const row = selectedRow.parse(JSON.parse(stdout)).rows.at(0)
+    assert.deepEqual(row?.worldBounds, [
+      [0, 0, 0],
+      [1 / 32, 1 / 32, 0]
+    ])
+    assert.equal(row.region.vertices, 0)
+  }
+)
+run(
+  ['scripts/compare-glb.mjs', JSON.stringify({candidate: id, reference: id})],
+  [cliCandidate, cliReference],
+  ({status, stderr, stdout}) => {
+    assert.equal(status, 0, stderr)
+    const result = z
+      .object({
+        scaleRatio: z.array(z.number()),
+        displacement: z.record(z.string(), z.number()),
+        attributes: z.record(z.string(), z.record(z.string(), z.number()))
+      })
+      .parse(JSON.parse(stdout))
+    assert.deepEqual(result.scaleRatio, [1, 1, 1])
+    assert.deepEqual(result.displacement, {maximum: 0, rms: 0, vertices: 4})
+    assert.deepEqual(result.attributes.TEXCOORD_0, {maximum: 0, rms: 0, vertices: 4})
+  }
+)
