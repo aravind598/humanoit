@@ -10,6 +10,7 @@ import {estimateEnds} from '../fit-volume.js'
 import {faceVertexCount,maskNames} from './presets.js'
 import {missedScan,scanSurface as prepareSurface} from './missed-scan.ts'
 import {alignCustom,schedule,pinAnchors} from './config.js'
+import {raiseArms} from './raised-arms.ts'
 import {scanPoint,constrainPoint,pullPoint} from './anchors.js'
 
 function surface(source,weld,flip){
@@ -134,6 +135,7 @@ export function scanFitter(b,bytes){
         for(let k=0;k<3;k++)initial[444+k]=translationCm[k]/(scale*100)
       }
     }
+    const pullArms=raiseArms(b,cfg,names,initial,evaluate,closest)
     let frame=evaluate(initial)
     const joints=()=>rig.capture(frame.state,frame.centers).posedJointsCm
     cam?.report(0,frame.positions,joints())
@@ -238,6 +240,7 @@ export function scanFitter(b,bytes){
             count++
             add(i,point.x,point.y,point.z,icp*weight(i)/ids.length,m.x,m.y,m.z)
           }
+          pullArms(active,penalty,icp,add)
           if(normal){cover(data,normal,compatibility,icp,tolerance,add)}
           if(schedule2D)count+=cam.constrain(data,joints(),schedule2D,ratio,add)
           if(pin)for(let h=0;h<keypoints.length;h+=4)

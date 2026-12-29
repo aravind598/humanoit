@@ -466,4 +466,4 @@ const axes = 3,
     throw new TypeError('Missing missed scan input.')
   }
 
-export {indexed, missedScan, scanSurface, withoutStand}
+export {indexed, influenceOf, missedScan, scanSurface, withoutStand}
