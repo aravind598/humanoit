@@ -134,6 +134,12 @@ test('native points use captured translation, crop and image Y direction',()=>{
   const {front}=projectMarkers(cameras,[{id:'nose',xyz:[1,.5,0]},{id:'outside',xyz:[3,0,0]}])
   assert.deepEqual(front,[{id:'nose',x:256,y:128}])
   assert.throws(()=>projectMarkers({front:'broken'},[]),/Invalid capture/)
+  for (const values of [
+    [1024, 512, ...world, ...identity],
+    [512, 512, ...world, ...identity.with(0, Number.NaN)]
+  ]) {
+    assert.throws(() => projectMarkers({front: values.join(',')}, []), /Invalid capture camera/u)
+  }
 })
 
 test('reference distances omit missing, unconfirmed and clipped points and weight confidence',()=>{
@@ -142,8 +148,6 @@ test('reference distances omit missing, unconfirmed and clipped points and weigh
   const targets={a:target,b:{...target,x:3,y:4,confidence:.25},c:{...target,confidence:0},e:target}
   assert.deepEqual(residuals(points,points.slice(0,4).map(p=>({...p,x:0,y:0})),targets),
     [{region:'eye',count:2,weight:1.25,baseline:4,candidate:1}])
-  const data={views:{front:[{label:'</script>'}]}}
-  assert(!reviewPage('REVIEW_DATA',{baselineReview:data,candidateReview:data,preview:{}}).includes('<'))
 })
 
 test('extended review pairs diagonals, checks materials and reopens before discarding',async()=>{
@@ -162,4 +166,33 @@ test('extended review pairs diagonals, checks materials and reopens before disca
     assert.equal(opened,1)
     io.check(2)
   }
+  await test('standalone generated review executes the same residual calculation and escapes markup', async () => {
+    const baseline = [{id: 'nose', region: 'face', label: '</script>', x: 3, y: 4}],
+      candidate = [{id: 'nose', region: 'face', x: 0, y: 0}],
+      targets = {nose: {x: 0, y: 0, confidence: 1}},
+      report = {
+        baselineReview: {views: {front: baseline}},
+        candidateReview: {views: {front: candidate}},
+        cameras: {},
+        preview: {animeFaceActive: true}
+      },
+      source = reviewPage('export const compute = REVIEW_FUNCTION\nexport const data = REVIEW_DATA', report)
+    assert.ok(!source.includes('</script>'))
+    /** @type {unknown} */
+    const generated = await import(`data:text/javascript,${encodeURIComponent(source)}`)
+    assert.ok(
+      typeof generated === 'object' && generated !== null && 'compute' in generated && 'data' in generated
+    )
+    const compute = generated.compute
+    assert.ok(typeof compute === 'function')
+    /** @type {unknown} */
+    const actual = Reflect.apply(compute, null, [baseline, candidate, targets])
+    assert.deepEqual(actual, residuals(baseline, candidate, targets))
+    assert.deepEqual(generated.data, {
+      baseline: {front: baseline},
+      candidate: {front: candidate},
+      cameras: {},
+      illustrated: true
+    })
+  })
 })
