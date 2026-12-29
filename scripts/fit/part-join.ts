@@ -1,6 +1,7 @@
 import {addGarment, createWardrobe} from '../../src/clothing/wardrobe.js'
 import {checkWardrobeSize} from '../../src/clothing/wardrobe-size.js'
 import {nearestSamples} from '../../src/state/normal-fit.js'
+import {topology} from '../../src/math/mesh.js'
 import {z} from 'zod'
 
 type Point = readonly [number, number, number]
@@ -189,6 +190,97 @@ const digits = 3,
       throw new Error('Two triangles walk a shared edge the same way. Make every face point outward.')
     }
   },
+  /** A ring already fills its vertex neighbourhood; another disconnected fan cannot join it. */
+  hasDisconnectedRing = (link: Readonly<ReadonlyMap<string, readonly string[]>>): boolean => {
+    const visited = new Set<string>()
+    let rings = false,
+      components = 0
+    const visit = (root: string): boolean => {
+      const pending = [root]
+      visited.add(root)
+      let closed = true
+      while (pending.length > 0) {
+        const next = pending.pop()
+        if (next === undefined) {
+          break
+        }
+        const adjacent = link.get(next) ?? []
+        closed &&= adjacent.length === sides
+        for (const point of adjacent) {
+          if (!visited.has(point)) {
+            visited.add(point)
+            pending.push(point)
+          }
+        }
+      }
+      return closed
+    }
+    for (const root of link.keys()) {
+      if (!visited.has(root)) {
+        const closed = visit(root)
+        components += 1
+        if (components > 1 && (rings || closed)) {
+          return true
+        }
+        rings ||= closed
+      }
+    }
+    return false
+  },
+  /** Build only one indexed vertex's link, merging exact neighbour positions across UV splits. */
+  vertexLink = (
+    points: readonly string[],
+    neighbors: Readonly<Pick<Uint32Array, 'at'>>,
+    vertex: number,
+    start: number,
+    end: number
+  ): Readonly<ReadonlyMap<string, readonly string[]>> => {
+    const centre = points.at(vertex),
+      link = new Map<string, string[]>()
+    for (let corner = start; corner < end; corner += sides) {
+      const left = neighbors.at(corner),
+        right = neighbors.at(corner + 1),
+        first = left === undefined ? undefined : points.at(left),
+        second = right === undefined ? undefined : points.at(right)
+      // Ignore degenerate triangles just as the geometric edge counter does.
+      if (
+        first !== undefined &&
+        second !== undefined &&
+        first !== second &&
+        first !== centre &&
+        second !== centre
+      ) {
+        for (const [from, to] of [
+          [first, second],
+          [second, first]
+        ] as const) {
+          const adjacent = link.get(from) ?? []
+          adjacent.push(to)
+          link.set(from, adjacent)
+        }
+      }
+    }
+    return link
+  },
+  /**
+   * Check each indexed centre independently. Equal positions alone do not imply a shared index.
+   * @param {Readonly<Piece>} piece - One snapped or welded region in native millimetres.
+   */
+  validateVertexLinks = ({indices, positions, region}: Readonly<Piece>): void => {
+    const count = positions.length / lanes.xyz,
+      {offsets, neighbors} = topology(count, indices),
+      points = Array.from({length: count}, (_unused, vertex) => pointOf(positions, vertex))
+    for (let vertex = 0; vertex < count; vertex += 1) {
+      const start = offsets.at(vertex) ?? 0,
+        end = offsets.at(vertex + 1) ?? 0
+      // A closed ring takes three triangles; a disconnected fan takes at least one more.
+      if (end - start >= 8 && hasDisconnectedRing(vertexLink(points, neighbors, vertex, start, end))) {
+        throw new Error(
+          `A non-manifold vertex in region ${JSON.stringify(region.slice(0, 80))} at index ${String(vertex)} has disconnected incident faces.`
+        )
+      }
+    }
+  },
   matchOf = (
     kept: readonly Piece[],
     moved: readonly Piece[],
@@ -234,6 +326,9 @@ const digits = 3,
           'The rebuilt part duplicates a remainder triangle. Rebuild that side without overlapping the remainder.'
         )
       }
+    }
+    for (const piece of [...kept, ...moved]) {
+      validateVertexLinks(piece)
     }
   },
   sameFrame = (first: Mesh, second: Mesh): boolean =>
@@ -337,4 +432,4 @@ const digits = 3,
     return {bytes: checkWardrobeSize(wardrobe).bytes, openEdges: left.length, splitIdentity}
   }
 
-export {type Mesh, joinParts}
+export {type Mesh, joinParts, validateVertexLinks}
