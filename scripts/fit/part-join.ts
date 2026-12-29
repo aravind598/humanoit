@@ -236,6 +236,10 @@ const digits = 3,
       }
     }
   },
+  sameFrame = (first: Mesh, second: Mesh): boolean =>
+    first.type === second.type &&
+    first.geometry.anchor === second.geometry.anchor &&
+    JSON.stringify(first.regions.whole.fit) === JSON.stringify(second.regions.whole.fit),
   /**
    * Put a rebuilt part back beside its remainder in one native packet. Nothing is filled or stretched.
    * @param {Packets} packets - Joint or garment, remainder, rebuilt part, and the whole surface when it
@@ -247,6 +251,13 @@ const digits = 3,
     {joint, part: added, rest: kept, whole}: Packets,
     label: string
   ): Readonly<{bytes: Uint8Array; openEdges: number; splitIdentity: SplitIdentity}> => {
+    if (!sameFrame(kept, added)) {
+      throw new Error('Join two packets with the same mesh type, joint and rigid fit.')
+    }
+    // The whole surface can excuse open edges or supply snap points only in the same fitted frame.
+    if (whole !== undefined && !sameFrame(kept, whole)) {
+      throw new Error('The third packet must have the same mesh type, joint and rigid fit as the remainder.')
+    }
     const addedPieces = piecesOf(added.geometry),
       keptPieces = piecesOf(kept.geometry),
       splitIdentity = checkSplitIdentity(keptPieces, addedPieces),
@@ -260,13 +271,6 @@ const digits = 3,
       // The remainder comes first, so a cut point snaps to it.
       targets = [...restPoints, ...pointsOf(own).map(point => place(point))],
       snapped = new Map<string, Point>()
-    if (
-      kept.type !== added.type ||
-      kept.geometry.anchor !== added.geometry.anchor ||
-      JSON.stringify(kept.regions.whole.fit) !== JSON.stringify(added.regions.whole.fit)
-    ) {
-      throw new Error('Join two packets with the same mesh type, joint and rigid fit.')
-    }
     if (joint !== (kept.type === 'projectGarment' ? 'garment' : kept.geometry.anchor)) {
       throw new Error("The joint or garment argument does not match the packets. Give the remainder's own.")
     }
