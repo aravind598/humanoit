@@ -17,6 +17,7 @@ import {element} from './controls.ts'
 import {dressEyes} from './eye.ts'
 import {fittedHair} from './hair.ts'
 import {isScene} from './lighting.ts'
+import {dressLongHair} from './long-hair.ts'
 import {shade} from './shade.ts'
 import {dressSkin} from './skin.ts'
 import {widenStrands} from './strands.ts'
@@ -109,11 +110,16 @@ function calmLashes(material: unknown): MeshPhysicalMaterial | undefined {
   return calm
 }
 
-// Gives hair and lashes their calmer copies. Returns what puts the originals back.
-function calmStrands(scene: Readonly<Pick<Scene, 'traverse'>>): () => void {
-  const undo: (() => void)[] = []
+// Gives hair and lashes their calmer copies. Hands `keep` what puts each original back as soon as it
+// is changed, so that a failure part way can still be undone.
+function calmStrands(scene: Readonly<Pick<Scene, 'traverse'>>, keep: (restore: () => void) => void): void {
   scene.traverse((node: unknown) => {
     if (!isMesh(node)) {
+      return
+    }
+    const long = dressLongHair(node)
+    if (long) {
+      keep(long)
       return
     }
     const original = node.material
@@ -122,16 +128,11 @@ function calmStrands(scene: Readonly<Pick<Scene, 'traverse'>>): () => void {
       return
     }
     node.material = calm
-    undo.push(() => {
+    keep(() => {
       node.material = original
       calm.dispose()
     })
   })
-  return (): void => {
-    for (const restore of undo) {
-      restore()
-    }
-  }
 }
 
 interface Applied {
@@ -194,17 +195,21 @@ class PortraitLook {
       key: lamps[0],
       rear: lamps.filter((lamp: unknown) => lamp instanceof DirectionalLight && lamp.position.z < none)
     })
-    const uncalm = calmStrands(this.#scene)
-    // After calming, so the widened lashes keep their darker colour.
-    const narrow = widenStrands(this.#scene)
+    const undo: (() => void)[] = []
     const restoreStrands = (): void => {
-      narrow()
-      uncalm()
+      for (let restore = undo.pop(); restore; restore = undo.pop()) {
+        restore()
+      }
     }
     this.#scene.remove(...classic)
     this.#scene.add(...lamps)
     this.#applied = {restoreStrands, shading, classic, lamps, pipeline, smoothed}
-    // Last, as the eyes read the lamps from the scene. A failure here is undone by `off`.
+    // Last, as the eyes read the lamps from the scene. A failure from here on is undone by `off`.
+    calmStrands(this.#scene, restore => {
+      undo.push(restore)
+    })
+    // After calming, so the widened lashes keep their darker colour.
+    undo.push(widenStrands(this.#scene))
     this.#restoreSkin = dressSkin(this.#scene)
     this.#restoreEyes = dressEyes(this.#scene)
   }

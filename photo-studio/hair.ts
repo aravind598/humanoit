@@ -1,5 +1,6 @@
 // The portrait look's short fitted hair: fuller cards, a highlight along the strands and light through
-// them. Longer cuts already cover the skin, and fuller cards showed their hard edges, so they are left.
+// them. Longer cuts already cover the skin, and fuller cards showed their hard edges, so long-hair.ts
+// draws them their own way.
 // ponytail: one set of constants for every style; export them with the cards to vary them.
 import {
   Box3,
@@ -109,11 +110,15 @@ type LightingModel = ReturnType<MeshPhysicalNodeMaterial['setupLightingModel']>
 
 class HairMaterial extends MeshPhysicalNodeMaterial {
   public streak: Scalar | undefined
+  // The view-space direction of the hair.
+  public strand: () => Solid = along
+  // Shadow map reads per lamp, where fewer than the rest of the picture will do.
+  public shadowReads: number | undefined
 
   public override setupLightingModel(): LightingModel {
     const model = super.setupLightingModel()
     const standard = model.direct.bind(model)
-    const strand = along()
+    const strand = this.strand()
     model.direct = (light: Light, ...rest: readonly unknown[]): void => {
       Reflect.apply(standard, undefined, [light, ...rest])
       if (this.streak) {
@@ -155,8 +160,10 @@ function reach(node: unknown): number {
   return size ? Math.max(size.x, size.y, size.z) * node.getWorldScale(new Vector3()).y : Infinity
 }
 
-// The fitted cards of a short cut, with their fade. Returns their material, or nothing for other meshes.
-function shortCards(node: unknown): MeshPhysicalMaterial | undefined {
+// The editor's fitted cards with their fade, on a model whose eyes tell a short cut from a longer one.
+function fittedCards(
+  node: unknown
+): {readonly material: MeshPhysicalMaterial; readonly short: boolean} | undefined {
   if (!isMesh(node)) {
     return undefined
   }
@@ -171,7 +178,13 @@ function shortCards(node: unknown): MeshPhysicalMaterial | undefined {
     return undefined
   }
   const eyes = eyeSpan(node)
-  return eyes !== undefined && reach(node) < eyes * shortest ? material : undefined
+  return eyes === undefined ? undefined : {material, short: reach(node) < eyes * shortest}
+}
+
+// The fitted cards of a short cut. Returns their material, or nothing for other meshes.
+function shortCards(node: unknown): MeshPhysicalMaterial | undefined {
+  const cards = fittedCards(node)
+  return cards?.short === true ? cards.material : undefined
 }
 
 // The look's copy of a short cut's cards. Any other mesh gets none.
@@ -201,4 +214,4 @@ function fittedHair(node: unknown): HairMaterial | undefined {
   return hair
 }
 
-export {fittedHair, shortCards}
+export {along, fittedCards, fittedHair, HairMaterial, shortCards}

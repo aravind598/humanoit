@@ -26,14 +26,14 @@ import {
   vogelDiskSample
 } from 'three/tsl'
 import {ao} from 'three/addons/tsl/display/GTAONode.js'
-import {shortCards} from './hair.ts'
+import {HairMaterial, shortCards} from './hair.ts'
 import {isScene} from './lighting.ts'
 
 // Shadow map side in texels.
 const mapSize = 1024
 // Penumbra radius in metres. A radius in texels, Three's own setting, turns hard as the framing tightens.
 const softness = 0.004
-// Filter taps. Three's five leave a grainy edge at this radius.
+// Filter taps. Three's five leave a grainy edge at this radius. A hair material may ask for fewer.
 const taps = 16
 const bias = -0.0002
 // Metres, which keeps curved skin from shadowing itself.
@@ -41,9 +41,9 @@ const normalBias = 0.0015
 // The shadowed area reaches past the framed half-height, for blockers just outside the picture.
 const margin = 1.2
 const farthest = 10
-// The least shadowed half-width of a rear lamp, in metres. In a close view the head reaches outside a
-// tighter map, which leaves a straight edge across the nose.
-const rearLeast = 0.2
+// The least shadowed half-width of a lamp, in metres. In a close view the head and long hair reach
+// outside a tighter map, which leaves a straight edge across the nose or brow.
+const narrowest = 0.2
 // Framing changes under this many metres are rounding noise from orbiting and keep the maps.
 const unmoved = 1e-6
 // Occlusion radius and thickness in metres: nostrils, lips, eyelids and contacts.
@@ -68,19 +68,28 @@ function isSolid(node: unknown): node is Solid {
   return node instanceof Node && 'addAssign' in node
 }
 
+// The reads for the material that `builder` is building.
+function reads(builder: unknown): number {
+  const material =
+    typeof builder === 'object' && builder !== null && 'material' in builder && builder.material
+  return (material instanceof HairMaterial ? material.shadowReads : undefined) ?? taps
+}
+
 // A rotated Vogel disk of `spread` radius, in shadow map widths.
 function softFilter(spread: unknown): unknown {
-  return shader(({depthTexture, shadowCoord}: Readonly<{depthTexture: unknown; shadowCoord: unknown}>) => {
+  type Lookup = Readonly<{depthTexture: unknown; shadowCoord: unknown}>
+  return shader(({depthTexture, shadowCoord}: Lookup, builder: unknown) => {
     if (!(depthTexture instanceof Texture) || !isSolid(shadowCoord) || !isScalar(spread)) {
       throw new TypeError("Expected the shadow lookup's texture and nodes")
     }
     const turn = interleavedGradientNoise(screenCoordinate.xy).mul(Math.PI * 2)
     let lit: Scalar = float(0)
-    for (let index = 0; index < taps; index += 1) {
-      const at = shadowCoord.xy.add(vogelDiskSample(int(index), int(taps), turn).mul(spread))
+    const count = reads(builder)
+    for (let index = 0; index < count; index += 1) {
+      const at = shadowCoord.xy.add(vogelDiskSample(int(index), int(count), turn).mul(spread))
       lit = lit.add(texture(depthTexture, at).compare(shadowCoord.z).r)
     }
-    return lit.div(taps)
+    return lit.div(count)
   })
 }
 
@@ -215,9 +224,9 @@ function shade({renderer, scene, camera, beauty, key, rear}: Parts): Shade {
       }
       drawn = next
       const side = reach * margin
-      front.place({offset, target, side})
+      front.place({offset, target, side: Math.max(side, narrowest)})
       for (const {from, place} of behind) {
-        place({offset: from, target, side: Math.max(side, rearLeast)})
+        place({offset: from, target, side: Math.max(side, narrowest)})
       }
     },
     release: (): void => {
