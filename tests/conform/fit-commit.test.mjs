@@ -15,8 +15,9 @@ const fixtures={
   'conform/face.js':`export const conformFace=async()=>{throw Error('Unexpected template solve')},
     bakeFace=async()=>({head:{preset:'test'},name:'test',bytes:'new-id'})`
 }
+const srcRoot=new URL('../../src/',import.meta.url).href
 const hooks=registerHooks({load(url,context,next){
-  const source=fixtures[url.split('/src/').at(-1)]
+  const source=url.startsWith(srcRoot)?fixtures[url.slice(srcRoot.length)]:undefined
   return source?{format:'module',source,shortCircuit:true}:next(url,context)
 }})
 const {buildConform,commitConform,units}=await import('../../src/conform/apply.js')
